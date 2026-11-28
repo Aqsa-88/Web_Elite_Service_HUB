@@ -19,6 +19,7 @@ import {
   increment,
 } from 'firebase/firestore';
 import { auth, db } from './firebase.js';
+import { esc, formatDate, getServiceImageSrc, buildCsvText } from './utils.js';
 
 const root = document.getElementById('app');
 
@@ -29,7 +30,7 @@ const state = {
   authError: '',
   authSuccess: '',
   authBusy: false,
-  tab: 'overview', // overview | services | users | bookings | transactions | feedbacks | chats
+  tab: 'overview', // overview | services | users | bookings | transactions | feedbacks | complaints | chats
   serviceFilter: 'all', // all | Pending | Approved | Rejected
   userRoleFilter: 'all',
   search: '',
@@ -38,11 +39,13 @@ const state = {
   bookings: [],
   transactions: [],
   feedbacks: [],
+  complaints: [],
   chats: [],
   activeChatId: null,
   messages: [],
   loadingData: true,
   selectedServiceId: null,
+  selectedComplaintId: null,
   confirmDeleteId: null,
   confirmRejectId: null,
   toasts: [],
@@ -58,34 +61,6 @@ function showToast(message, type = 'success') {
     state.toasts = state.toasts.filter((t) => t.id !== id);
     render();
   }, 3200);
-}
-
-function esc(value) {
-  return String(value ?? '')
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
-}
-
-function formatDate(val) {
-  if (!val) return '-';
-  const d = typeof val?.toDate === 'function' ? val.toDate() : new Date(val);
-  if (Number.isNaN(d.getTime())) return '-';
-  return d.toLocaleDateString('en-US', {
-    year: 'numeric',
-    month: 'short',
-    day: 'numeric',
-  });
-}
-
-function getServiceImageSrc(s) {
-  const b64 = s.image_base64 || s.imageBase64;
-  if (b64) return `data:image/jpeg;base64,${b64}`;
-  const url = s.image_url || s.imageUrl;
-  if (url && String(url).startsWith('http')) return url;
-  return '';
 }
 
 function clearSubscriptions() {
@@ -137,11 +112,18 @@ function subscribeAll() {
     render();
   });
 
+  const u6 = onSnapshot(collection(db, 'complaints'), (snap) => {
+    state.complaints = snap.docs
+      .map((d) => ({ id: d.id, ...d.data() }))
+      .sort((a, b) => (b.created_at?.seconds || 0) - (a.created_at?.seconds || 0));
+    render();
+  });
+
   const qChats = query(
     collection(db, 'chats'),
     where('users', 'array-contains', state.user.uid)
   );
-  const u6 = onSnapshot(qChats, (snap) => {
+  const u7 = onSnapshot(qChats, (snap) => {
     state.chats = snap.docs
       .map((d) => ({ id: d.id, ...d.data() }))
       .sort(
@@ -151,7 +133,7 @@ function subscribeAll() {
     render();
   });
 
-  state.unsubscribers.push(u1, u2, u3, u4, u5, u6);
+  state.unsubscribers.push(u1, u2, u3, u4, u5, u6, u7);
 }
 
 function openChat(chatId) {
@@ -248,6 +230,69 @@ async function updateBookingStatus(bookingId, status) {
   } catch (err) {
     showToast(err.message || 'Failed to update booking.', 'error');
   }
+}
+
+async function toggleUserSuspension(userId, nextSuspended) {
+  try {
+    await updateDoc(doc(db, 'users', userId), {
+      isSuspended: nextSuspended,
+    });
+    await sendAdminNotification(
+      userId,
+      nextSuspended ? 'Account Suspended' : 'Account Reactivated',
+      nextSuspended
+        ? 'Your account access has been suspended by Admin.'
+        : 'Your account access has been restored by Admin.',
+      'account_status',
+      {}
+    );
+    showToast(nextSuspended ? 'User suspended.' : 'User reactivated.');
+  } catch (err) {
+    showToast(err.message || 'Failed to update user suspension.', 'error');
+  }
+}
+
+async function resolveComplaint(complaintId, status, responseText) {
+  try {
+    const c = state.complaints.find((x) => x.id === complaintId);
+    await updateDoc(doc(db, 'complaints', complaintId), {
+      status,
+      admin_response: responseText,
+    });
+    if (c?.customer_id) {
+      await sendAdminNotification(
+        c.customer_id,
+        `Complaint ${status}`,
+        responseText ? `Admin response: ${responseText}` : `Your complaint has been marked ${status}.`,
+        'complaint_status',
+        { complaintId }
+      );
+    }
+    state.selectedComplaintId = null;
+    showToast(`Complaint marked ${status}.`);
+  } catch (err) {
+    showToast(err.message || 'Failed to update complaint.', 'error');
+  }
+}
+
+async function removeFeedback(feedbackId) {
+  try {
+    await deleteDoc(doc(db, 'feedbacks', feedbackId));
+    showToast('Feedback removed.');
+  } catch (err) {
+    showToast(err.message || 'Failed to delete feedback.', 'error');
+  }
+}
+
+function downloadCsv(filename, headers, rows) {
+  const content = buildCsvText(headers, rows);
+  const blob = new Blob([content], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  a.click();
+  URL.revokeObjectURL(url);
 }
 
 async function sendChatMessage(text) {
@@ -501,7 +546,10 @@ function renderServicesTab() {
             )
             .join('')}
         </div>
-        <input class="input" id="search-input" style="max-width:260px;" placeholder="Search services..." value="${esc(state.search)}" />
+        <div style="display:flex;gap:8px;align-items:center;">
+          <input class="input" id="search-input" style="max-width:240px;" placeholder="Search services..." value="${esc(state.search)}" />
+          <button class="btn btn-outline btn-sm" id="export-services-csv">Export CSV</button>
+        </div>
       </div>
       ${renderServicesTable(filtered)}
     </div>
@@ -552,6 +600,7 @@ function renderUsersTab() {
               <th>Role</th>
               <th>Status</th>
               <th>Manage Role</th>
+              <th>Access</th>
             </tr>
           </thead>
           <tbody>
@@ -563,7 +612,11 @@ function renderUsersTab() {
                 <td>${esc(u.email || '-')}</td>
                 <td>${esc(u.phone || '-')}</td>
                 <td><span class="badge badge-neutral">${esc(u.role || '-')}</span></td>
-                <td>${u.isOnline ? '<span class="badge badge-approved">Online</span>' : '<span class="badge badge-neutral">Offline</span>'}</td>
+                <td>
+                  ${u.isSuspended
+                    ? '<span class="badge badge-rejected">Suspended</span>'
+                    : (u.isOnline ? '<span class="badge badge-approved">Online</span>' : '<span class="badge badge-neutral">Offline</span>')}
+                </td>
                 <td>
                   <select class="input" style="width:150px;padding:6px 8px;" data-user-role="${esc(u.id)}" ${u.id === state.user.uid ? 'disabled' : ''}>
                     ${['Customer', 'ServiceProvider', 'Admin']
@@ -573,6 +626,11 @@ function renderUsersTab() {
                       )
                       .join('')}
                   </select>
+                </td>
+                <td>
+                  <button class="btn ${u.isSuspended ? 'btn-success' : 'btn-danger'} btn-sm" data-toggle-suspend="${esc(u.id)}" data-next-suspended="${u.isSuspended ? '0' : '1'}" ${u.id === state.user.uid ? 'disabled' : ''}>
+                    ${u.isSuspended ? 'Unsuspend' : 'Suspend'}
+                  </button>
                 </td>
               </tr>
             `
@@ -588,7 +646,10 @@ function renderUsersTab() {
 function renderBookingsTab() {
   return `
     <div class="panel">
-      <div class="toolbar"><h3>All Bookings (${state.bookings.length})</h3></div>
+      <div class="toolbar">
+        <h3>All Bookings (${state.bookings.length})</h3>
+        <button class="btn btn-outline btn-sm" id="export-bookings-csv">Export CSV</button>
+      </div>
       <div class="table-wrap">
         <table>
           <thead>
@@ -596,6 +657,7 @@ function renderBookingsTab() {
               <th>Service</th>
               <th>Customer</th>
               <th>Provider</th>
+              <th>Schedule</th>
               <th>Price</th>
               <th>Status</th>
               <th>Update</th>
@@ -612,11 +674,12 @@ function renderBookingsTab() {
                 </td>
                 <td>${esc(getUserName(b.userId))}</td>
                 <td>${esc(getUserName(b.providerId))}</td>
+                <td>${esc(b.scheduledDate ? `${b.scheduledDate} ${b.scheduledTime || ''}` : '-')}</td>
                 <td>PKR ${esc(b.price || '0')}</td>
                 <td>${statusBadge(b.bookingStatus || 'Pending')}</td>
                 <td>
-                  <select class="input" style="width:130px;padding:6px 8px;" data-booking-status="${esc(b.id)}">
-                    ${['Pending', 'Active', 'Cancelled']
+                  <select class="input" style="width:140px;padding:6px 8px;" data-booking-status="${esc(b.id)}">
+                    ${['Pending', 'Confirmed', 'Active', 'Completed', 'Cancelled']
                       .map(
                         (st) =>
                           `<option value="${st}" ${(b.bookingStatus || 'Pending') === st ? 'selected' : ''}>${st}</option>`
@@ -638,7 +701,10 @@ function renderBookingsTab() {
 function renderTransactionsTab() {
   return `
     <div class="panel">
-      <div class="toolbar"><h3>Transactions (${state.transactions.length})</h3></div>
+      <div class="toolbar">
+        <h3>Transactions (${state.transactions.length})</h3>
+        <button class="btn btn-outline btn-sm" id="export-transactions-csv">Export CSV</button>
+      </div>
       <div class="table-wrap">
         <table>
           <thead>
@@ -684,6 +750,7 @@ function renderFeedbacksTab() {
               <th>Provider</th>
               <th>Image</th>
               <th>Date</th>
+              <th>Action</th>
             </tr>
           </thead>
           <tbody>
@@ -699,6 +766,7 @@ function renderFeedbacksTab() {
                     <td>${esc(getUserName(f.provider_id))}</td>
                     <td>${img ? `<img class="thumb" src="${esc(img)}" alt="" />` : '-'}</td>
                     <td>${esc(formatDate(f.created_at))}</td>
+                    <td><button class="btn btn-danger btn-sm" data-delete-feedback="${esc(f.id)}">Remove</button></td>
                   </tr>
                 `;
               })
@@ -706,6 +774,55 @@ function renderFeedbacksTab() {
           </tbody>
         </table>
       </div>
+    </div>
+  `;
+}
+
+function renderComplaintsTab() {
+  return `
+    <div class="panel">
+      <div class="toolbar"><h3>Customer & Booking Complaints (${state.complaints.length})</h3></div>
+      ${
+        state.complaints.length === 0
+          ? '<p style="color:var(--muted);font-size:13px;">No complaints or disputes submitted yet.</p>'
+          : `
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Subject</th>
+              <th>Service</th>
+              <th>Customer</th>
+              <th>Provider</th>
+              <th>Status</th>
+              <th>Action</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${state.complaints
+              .map(
+                (c) => `
+              <tr>
+                <td>
+                  <div style="font-weight:600;">${esc(c.subject || '-')}</div>
+                  <div style="font-size:11.5px;color:var(--muted);">${esc(c.reason || '')}</div>
+                </td>
+                <td>${esc(c.service_title || c.booking_id || '-')}</td>
+                <td>${esc(getUserName(c.customer_id))}</td>
+                <td>${esc(getUserName(c.provider_id))}</td>
+                <td>${statusBadge(c.status || 'Open')}</td>
+                <td>
+                  <button class="btn btn-outline btn-sm" data-view-complaint="${esc(c.id)}">Respond</button>
+                </td>
+              </tr>
+            `
+              )
+              .join('')}
+          </tbody>
+        </table>
+      </div>
+      `
+      }
     </div>
   `;
 }
@@ -817,6 +934,27 @@ function renderModalsAndToasts() {
         </div>
       `;
     }
+  } else if (state.selectedComplaintId) {
+    const c = state.complaints.find((x) => x.id === state.selectedComplaintId);
+    if (c) {
+      modalHtml = `
+        <div class="modal-backdrop" id="modal-backdrop">
+          <div class="modal-card" style="max-width:460px;">
+            <div class="modal-header">
+              <h3>Resolve Complaint</h3>
+              <button class="btn btn-ghost btn-sm" id="close-modal">Close</button>
+            </div>
+            <p style="font-size:13px;margin-bottom:6px;"><strong>Subject:</strong> ${esc(c.subject)}</p>
+            <p style="font-size:12.5px;color:var(--muted);margin-bottom:10px;">${esc(c.reason)}</p>
+            <textarea class="input" id="complaint-response-input" rows="3" placeholder="Write official Admin response...">${esc(c.admin_response || '')}</textarea>
+            <div class="actions-row" style="justify-content:flex-end;margin-top:14px;">
+              <button class="btn btn-outline btn-sm" id="close-modal-2">Cancel</button>
+              <button class="btn btn-success btn-sm" id="confirm-resolve-complaint-btn">Mark Resolved</button>
+            </div>
+          </div>
+        </div>
+      `;
+    }
   } else if (state.confirmRejectId) {
     const s = state.services.find((x) => x.id === state.confirmRejectId);
     modalHtml = `
@@ -871,6 +1009,9 @@ function renderDashboard() {
   const pendingCount = state.services.filter(
     (s) => (s.approved_status || 'Pending').toLowerCase() === 'pending'
   ).length;
+  const openComplaintsCount = state.complaints.filter(
+    (c) => (c.status || 'Open').toLowerCase() !== 'resolved'
+  ).length;
   const unreadChats = state.chats.reduce(
     (sum, c) => sum + (c.unreadCount?.[state.user.uid] || 0),
     0
@@ -883,6 +1024,7 @@ function renderDashboard() {
     ['bookings', 'Bookings', state.bookings.length || ''],
     ['transactions', 'Transactions', ''],
     ['feedbacks', 'Feedbacks', ''],
+    ['complaints', 'Complaints', openComplaintsCount || ''],
     ['chats', 'Admin Chat', unreadChats || ''],
   ];
 
@@ -893,6 +1035,7 @@ function renderDashboard() {
     bookings: 'Bookings Management',
     transactions: 'Transaction History',
     feedbacks: 'Customer Feedbacks',
+    complaints: 'Disputes & Complaints',
     chats: 'Support & Provider Inbox',
   };
 
@@ -905,6 +1048,7 @@ function renderDashboard() {
   else if (state.tab === 'bookings') bodyHtml = renderBookingsTab();
   else if (state.tab === 'transactions') bodyHtml = renderTransactionsTab();
   else if (state.tab === 'feedbacks') bodyHtml = renderFeedbacksTab();
+  else if (state.tab === 'complaints') bodyHtml = renderComplaintsTab();
   else if (state.tab === 'chats') bodyHtml = renderChatsTab();
 
   root.innerHTML = `
@@ -1021,6 +1165,7 @@ function renderDashboard() {
 
   const closeModal = () => {
     state.selectedServiceId = null;
+    state.selectedComplaintId = null;
     state.confirmDeleteId = null;
     state.confirmRejectId = null;
     render();
@@ -1042,9 +1187,90 @@ function renderDashboard() {
       updateServiceStatus(state.confirmRejectId, 'Rejected', false, reason);
     };
   }
+  const confirmResolveComplaintBtn = document.getElementById('confirm-resolve-complaint-btn');
+  if (confirmResolveComplaintBtn) {
+    confirmResolveComplaintBtn.onclick = () => {
+      const reply = document.getElementById('complaint-response-input')?.value.trim() || '';
+      resolveComplaint(state.selectedComplaintId, 'Resolved', reply);
+    };
+  }
   const confirmDeleteBtn = document.getElementById('confirm-delete-btn');
   if (confirmDeleteBtn) {
     confirmDeleteBtn.onclick = () => removeService(state.confirmDeleteId);
+  }
+
+  document.querySelectorAll('[data-view-complaint]').forEach((el) => {
+    el.onclick = () => {
+      state.selectedComplaintId = el.dataset.viewComplaint;
+      render();
+    };
+  });
+
+  document.querySelectorAll('[data-delete-feedback]').forEach((el) => {
+    el.onclick = () => removeFeedback(el.dataset.deleteFeedback);
+  });
+
+  document.querySelectorAll('[data-toggle-suspend]').forEach((el) => {
+    el.onclick = () =>
+      toggleUserSuspension(el.dataset.toggleSuspend, el.dataset.nextSuspended === '1');
+  });
+
+  const exportServicesBtn = document.getElementById('export-services-csv');
+  if (exportServicesBtn) {
+    exportServicesBtn.onclick = () => {
+      downloadCsv(
+        'services.csv',
+        ['ID', 'Title', 'Category', 'Provider', 'Location', 'Price', 'Status', 'Active', 'Featured'],
+        state.services.map((s) => [
+          s.id,
+          s.title || '',
+          s.category_id || '',
+          getUserName(s.provider_id || s.providerId),
+          s.location || '',
+          s.price || '0',
+          s.approved_status || 'Pending',
+          s.is_active ? 'Yes' : 'No',
+          s.is_featured ? 'Yes' : 'No',
+        ])
+      );
+    };
+  }
+
+  const exportBookingsBtn = document.getElementById('export-bookings-csv');
+  if (exportBookingsBtn) {
+    exportBookingsBtn.onclick = () => {
+      downloadCsv(
+        'bookings.csv',
+        ['ID', 'Service', 'Customer', 'Provider', 'Scheduled', 'Price', 'Status'],
+        state.bookings.map((b) => [
+          b.id,
+          b.title || '',
+          getUserName(b.userId),
+          getUserName(b.providerId),
+          b.scheduledDate ? `${b.scheduledDate} ${b.scheduledTime || ''}` : '-',
+          b.price || '0',
+          b.bookingStatus || 'Pending',
+        ])
+      );
+    };
+  }
+
+  const exportTxBtn = document.getElementById('export-transactions-csv');
+  if (exportTxBtn) {
+    exportTxBtn.onclick = () => {
+      downloadCsv(
+        'transactions.csv',
+        ['ID', 'Title', 'User', 'Amount', 'Status', 'Date'],
+        state.transactions.map((t) => [
+          t.id,
+          t.title || '',
+          getUserName(t.userId),
+          t.amount || '0',
+          t.status || 'Completed',
+          formatDate(t.timestamp),
+        ])
+      );
+    };
   }
 
   document.querySelectorAll('[data-booking-status]').forEach((el) => {
@@ -1100,6 +1326,14 @@ onAuthStateChanged(auth, async (user) => {
   try {
     const snap = await getDoc(doc(db, 'users', user.uid));
     const data = snap.exists() ? snap.data() : null;
+    if (data?.isSuspended) {
+      await signOut(auth);
+      state.user = null;
+      state.profile = null;
+      state.authError = 'This Admin account has been suspended.';
+      render();
+      return;
+    }
     const role = String(data?.role || '').trim().toLowerCase();
     const isAdmin =
       role === 'admin' || String(user.email || '').toLowerCase() === 'admin@gmail.com';
