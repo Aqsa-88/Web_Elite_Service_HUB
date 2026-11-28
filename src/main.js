@@ -42,9 +42,23 @@ const state = {
   chats: [],
   activeChatId: null,
   messages: [],
+  loadingData: true,
+  selectedServiceId: null,
+  confirmDeleteId: null,
+  toasts: [],
   unsubscribers: [],
   chatMsgUnsub: null,
 };
+
+function showToast(message, type = 'success') {
+  const id = Date.now() + Math.random();
+  state.toasts.push({ id, message, type });
+  render();
+  setTimeout(() => {
+    state.toasts = state.toasts.filter((t) => t.id !== id);
+    render();
+  }, 3200);
+}
 
 function esc(value) {
   return String(value ?? '')
@@ -89,9 +103,11 @@ function clearSubscriptions() {
 
 function subscribeAll() {
   clearSubscriptions();
+  state.loadingData = true;
 
   const u1 = onSnapshot(collection(db, 'Services'), (snap) => {
     state.services = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+    state.loadingData = false;
     render();
   });
 
@@ -177,34 +193,50 @@ async function sendAdminNotification(userId, title, body, type, data = {}) {
 }
 
 async function updateServiceStatus(serviceId, approvedStatus, isActive) {
-  const target = state.services.find((s) => s.id === serviceId);
-  await updateDoc(doc(db, 'Services', serviceId), {
-    approved_status: approvedStatus,
-    is_active: isActive,
-    updated_date: serverTimestamp(),
-  });
+  try {
+    const target = state.services.find((s) => s.id === serviceId);
+    await updateDoc(doc(db, 'Services', serviceId), {
+      approved_status: approvedStatus,
+      is_active: isActive,
+      updated_date: serverTimestamp(),
+    });
 
-  const providerId = target?.provider_id || target?.providerId;
-  if (providerId) {
-    await sendAdminNotification(
-      providerId,
-      `Service ${approvedStatus}`,
-      `Your service "${target.title || 'Service'}" has been ${approvedStatus.toLowerCase()} by Admin.`,
-      'service_status',
-      { serviceId }
-    );
+    const providerId = target?.provider_id || target?.providerId;
+    if (providerId) {
+      await sendAdminNotification(
+        providerId,
+        `Service ${approvedStatus}`,
+        `Your service "${target.title || 'Service'}" has been ${approvedStatus.toLowerCase()} by Admin.`,
+        'service_status',
+        { serviceId }
+      );
+    }
+    showToast(`Service ${approvedStatus.toLowerCase()} (${isActive ? 'Live' : 'Hidden'}).`);
+  } catch (err) {
+    showToast(err.message || 'Failed to update service status.', 'error');
   }
 }
 
 async function removeService(serviceId) {
-  if (!confirm('Delete this service permanently?')) return;
-  await deleteDoc(doc(db, 'Services', serviceId));
+  try {
+    await deleteDoc(doc(db, 'Services', serviceId));
+    state.confirmDeleteId = null;
+    if (state.selectedServiceId === serviceId) state.selectedServiceId = null;
+    showToast('Service deleted permanently.');
+  } catch (err) {
+    showToast(err.message || 'Failed to delete service.', 'error');
+  }
 }
 
 async function updateBookingStatus(bookingId, status) {
-  await updateDoc(doc(db, 'bookings', bookingId), {
-    bookingStatus: status,
-  });
+  try {
+    await updateDoc(doc(db, 'bookings', bookingId), {
+      bookingStatus: status,
+    });
+    showToast(`Booking status updated to ${status}.`);
+  } catch (err) {
+    showToast(err.message || 'Failed to update booking.', 'error');
+  }
 }
 
 async function sendChatMessage(text) {
@@ -454,6 +486,7 @@ function renderServicesTable(list) {
                   <td>${isActive ? '<span class="badge badge-approved">Live</span>' : '<span class="badge badge-neutral">Hidden</span>'}</td>
                   <td>
                     <div class="actions-row">
+                      <button class="btn btn-outline btn-sm" data-view-service="${esc(s.id)}">View</button>
                       <button class="btn btn-success btn-sm" data-approve="${esc(s.id)}">Approve</button>
                       <button class="btn btn-danger btn-sm" data-reject="${esc(s.id)}">Reject</button>
                       <button class="btn btn-outline btn-sm" data-toggle-active="${esc(s.id)}" data-current-active="${isActive ? '1' : '0'}" data-current-status="${esc(status)}">
@@ -698,6 +731,13 @@ function renderFeedbacksTab() {
 
 function renderChatsTab() {
   const activeChat = state.chats.find((c) => c.id === state.activeChatId);
+  const activeOtherId = activeChat
+    ? (activeChat.users || []).find((u) => u !== state.user.uid) || ''
+    : '';
+  const activeName = activeChat
+    ? activeChat.userInfo?.[activeOtherId]?.name || getUserName(activeOtherId)
+    : '';
+
   return `
     <div class="chat-shell">
       <div class="chat-list">
@@ -730,6 +770,10 @@ function renderChatsTab() {
           !activeChat
             ? '<div style="margin:auto;color:var(--muted);font-size:13px;">Select a conversation to reply</div>'
             : `
+          <div class="chat-header">
+            <span>Chat with ${esc(activeName)}</span>
+            ${activeChat.serviceTitle ? `<span class="badge badge-neutral">${esc(activeChat.serviceTitle)}</span>` : ''}
+          </div>
           <div class="chat-messages" id="chat-messages">
             ${state.messages
               .map(
@@ -750,6 +794,71 @@ function renderChatsTab() {
       </div>
     </div>
   `;
+}
+
+function renderModalsAndToasts() {
+  let modalHtml = '';
+  if (state.selectedServiceId) {
+    const s = state.services.find((x) => x.id === state.selectedServiceId);
+    if (s) {
+      const img = getServiceImageSrc(s);
+      const status = s.approved_status || s.approvedStatus || 'Pending';
+      modalHtml = `
+        <div class="modal-backdrop" id="modal-backdrop">
+          <div class="modal-card">
+            <div class="modal-header">
+              <h3>${esc(s.title || 'Service Details')}</h3>
+              <button class="btn btn-ghost btn-sm" id="close-modal">Close</button>
+            </div>
+            ${img ? `<img class="modal-img" src="${esc(img)}" alt="" />` : ''}
+            <div class="detail-grid">
+              <div class="detail-label">Category</div><div>${esc(s.category_id || '-')}</div>
+              <div class="detail-label">Provider</div><div>${esc(getUserName(s.provider_id || s.providerId))}</div>
+              <div class="detail-label">Price</div><div>PKR ${esc(s.price || '0')}</div>
+              <div class="detail-label">Location</div><div>${esc(s.location || '-')}</div>
+              <div class="detail-label">Status</div><div>${statusBadge(status)}</div>
+              <div class="detail-label">Available Days</div><div>${esc(s.available_days || '-')}</div>
+              <div class="detail-label">Account No.</div><div>${esc(s.account_number || '-')}</div>
+            </div>
+            <div style="font-size:13px;color:var(--muted);margin-bottom:16px;">
+              <strong>Description:</strong><br/>${esc(s.description || 'No description provided.')}
+            </div>
+            <div class="actions-row">
+              <button class="btn btn-success btn-sm" data-approve="${esc(s.id)}">Approve</button>
+              <button class="btn btn-danger btn-sm" data-reject="${esc(s.id)}">Reject</button>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+  } else if (state.confirmDeleteId) {
+    const s = state.services.find((x) => x.id === state.confirmDeleteId);
+    modalHtml = `
+      <div class="modal-backdrop" id="modal-backdrop">
+        <div class="modal-card" style="max-width:400px;">
+          <div class="modal-header">
+            <h3>Confirm Delete</h3>
+            <button class="btn btn-ghost btn-sm" id="close-modal">Cancel</button>
+          </div>
+          <p style="font-size:13.5px;color:var(--muted);margin-bottom:18px;">
+            Delete <strong>${esc(s?.title || 'this service')}</strong> permanently? This cannot be undone.
+          </p>
+          <div class="actions-row" style="justify-content:flex-end;">
+            <button class="btn btn-outline btn-sm" id="close-modal-2">Cancel</button>
+            <button class="btn btn-danger btn-sm" id="confirm-delete-btn">Yes, Delete</button>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  const toastHtml = state.toasts.length
+    ? `<div class="toast-wrap">${state.toasts
+        .map((t) => `<div class="toast ${esc(t.type)}">${esc(t.message)}</div>`)
+        .join('')}</div>`
+    : '';
+
+  return modalHtml + toastHtml;
 }
 
 function renderDashboard() {
@@ -782,7 +891,9 @@ function renderDashboard() {
   };
 
   let bodyHtml = '';
-  if (state.tab === 'overview') bodyHtml = renderOverview();
+  if (state.loadingData) {
+    bodyHtml = '<div class="panel" style="text-align:center;color:var(--muted);">Loading Firebase data...</div>';
+  } else if (state.tab === 'overview') bodyHtml = renderOverview();
   else if (state.tab === 'services') bodyHtml = renderServicesTab();
   else if (state.tab === 'users') bodyHtml = renderUsersTab();
   else if (state.tab === 'bookings') bodyHtml = renderBookingsTab();
@@ -821,6 +932,7 @@ function renderDashboard() {
         <main class="content">${bodyHtml}</main>
       </div>
     </div>
+    ${renderModalsAndToasts()}
   `;
 
   document.getElementById('logout-btn').onclick = () => signOut(auth);
@@ -883,9 +995,39 @@ function renderDashboard() {
     };
   });
 
-  document.querySelectorAll('[data-delete-service]').forEach((el) => {
-    el.onclick = () => removeService(el.dataset.deleteService);
+  document.querySelectorAll('[data-view-service]').forEach((el) => {
+    el.onclick = () => {
+      state.selectedServiceId = el.dataset.viewService;
+      render();
+    };
   });
+
+  document.querySelectorAll('[data-delete-service]').forEach((el) => {
+    el.onclick = () => {
+      state.confirmDeleteId = el.dataset.deleteService;
+      render();
+    };
+  });
+
+  const closeModal = () => {
+    state.selectedServiceId = null;
+    state.confirmDeleteId = null;
+    render();
+  };
+  const closeBtn = document.getElementById('close-modal');
+  if (closeBtn) closeBtn.onclick = closeModal;
+  const closeBtn2 = document.getElementById('close-modal-2');
+  if (closeBtn2) closeBtn2.onclick = closeModal;
+  const backdrop = document.getElementById('modal-backdrop');
+  if (backdrop) {
+    backdrop.onclick = (e) => {
+      if (e.target === backdrop) closeModal();
+    };
+  }
+  const confirmDeleteBtn = document.getElementById('confirm-delete-btn');
+  if (confirmDeleteBtn) {
+    confirmDeleteBtn.onclick = () => removeService(state.confirmDeleteId);
+  }
 
   document.querySelectorAll('[data-booking-status]').forEach((el) => {
     el.onchange = (e) => updateBookingStatus(el.dataset.bookingStatus, e.target.value);
