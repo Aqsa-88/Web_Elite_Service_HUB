@@ -51,6 +51,7 @@ const state = {
   toasts: [],
   unsubscribers: [],
   chatMsgUnsub: null,
+  profileUnsub: null,
 };
 
 function showToast(message, type = 'success') {
@@ -361,7 +362,7 @@ function renderAuth() {
         <form id="auth-form">
           <div class="field">
             <label>Email</label>
-            <input class="input" id="auth-email" type="email" placeholder="admin@gmail.com" required />
+            <input class="input" id="auth-email" type="email" placeholder="admin@example.com" required />
           </div>
           <div class="field">
             <label>Password</label>
@@ -756,9 +757,7 @@ function renderFeedbacksTab() {
           <tbody>
             ${state.feedbacks
               .map((f) => {
-                const img = f.image_base64
-                  ? `data:image/jpeg;base64,${f.image_base64}`
-                  : f.image_url || '';
+                const img = getServiceImageSrc(f);
                 return `
                   <tr>
                     <td><span class="badge badge-pending">★ ${esc(f.rating ?? 0)}</span></td>
@@ -1316,6 +1315,10 @@ function render() {
 
 onAuthStateChanged(auth, async (user) => {
   clearSubscriptions();
+  if (state.profileUnsub) {
+    state.profileUnsub();
+    state.profileUnsub = null;
+  }
   if (!user) {
     state.user = null;
     state.profile = null;
@@ -1323,39 +1326,47 @@ onAuthStateChanged(auth, async (user) => {
     return;
   }
 
-  try {
-    const snap = await getDoc(doc(db, 'users', user.uid));
-    const data = snap.exists() ? snap.data() : null;
-    if (data?.isSuspended) {
-      await signOut(auth);
-      state.user = null;
-      state.profile = null;
-      state.authError = 'This Admin account has been suspended.';
-      render();
-      return;
-    }
-    const role = String(data?.role || '').trim().toLowerCase();
-    const isAdmin =
-      role === 'admin' || String(user.email || '').toLowerCase() === 'admin@gmail.com';
+  let initialSubscribed = false;
+  state.profileUnsub = onSnapshot(
+    doc(db, 'users', user.uid),
+    async (snap) => {
+      const data = snap.exists() ? snap.data() : null;
+      if (data?.isSuspended) {
+        clearSubscriptions();
+        await signOut(auth);
+        state.user = null;
+        state.profile = null;
+        state.authError = 'This Admin account has been suspended.';
+        render();
+        return;
+      }
 
-    if (!isAdmin) {
-      await signOut(auth);
-      state.user = null;
-      state.profile = null;
-      state.authError = 'Access denied: Only Admin accounts can sign in here.';
-      render();
-      return;
-    }
+      const role = String(data?.role || '').trim().toLowerCase();
+      if (role !== 'admin') {
+        clearSubscriptions();
+        await signOut(auth);
+        state.user = null;
+        state.profile = null;
+        state.authError = 'Access denied: Only Admin accounts can sign in here.';
+        render();
+        return;
+      }
 
-    state.user = user;
-    state.profile = data || { name: 'Admin', email: user.email, role: 'Admin' };
-    state.authError = '';
-    subscribeAll();
-    render();
-  } catch (err) {
-    state.authError = err.message || 'Unable to verify Admin account.';
-    await signOut(auth);
-  }
+      state.user = user;
+      state.profile = data;
+      state.authError = '';
+      if (!initialSubscribed) {
+        initialSubscribed = true;
+        subscribeAll();
+      }
+      render();
+    },
+    async (err) => {
+      state.authError = err.message || 'Unable to verify Admin account.';
+      clearSubscriptions();
+      await signOut(auth);
+    }
+  );
 });
 
 render();

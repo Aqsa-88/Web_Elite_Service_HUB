@@ -20,14 +20,27 @@ export function formatDate(val) {
 
 export function getServiceImageSrc(s) {
   const b64 = s?.image_base64 || s?.imageBase64;
-  if (b64) return `data:image/jpeg;base64,${b64}`;
+  if (b64) {
+    const cleaned = String(b64).trim();
+    if (/^[A-Za-z0-9+/=\s]+$/.test(cleaned)) {
+      return `data:image/jpeg;base64,${cleaned}`;
+    }
+    return '';
+  }
   const url = s?.image_url || s?.imageUrl;
-  if (url && String(url).startsWith('http')) return url;
+  if (url && /^https?:\/\//i.test(String(url).trim())) {
+    return String(url).trim();
+  }
   return '';
 }
 
 export function buildCsvText(headers, rows) {
-  const csvEscape = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+  const sanitizeCell = (v) => {
+    const str = String(v ?? '');
+    // Neutralize CSV/Excel formula injection (=, +, -, @, tab, CR)
+    return /^[=+\-@\t\r]/.test(str) ? `'${str}` : str;
+  };
+  const csvEscape = (v) => `"${sanitizeCell(v).replace(/"/g, '""')}"`;
   const lines = [
     headers.map(csvEscape).join(','),
     ...rows.map((r) => r.map(csvEscape).join(',')),

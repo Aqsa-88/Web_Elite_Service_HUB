@@ -14,13 +14,15 @@ test('formatDate handles Firestore timestamps and invalid dates', () => {
   assert.match(formatDate(fakeTs), /Jun 15, 2026/);
 });
 
-test('getServiceImageSrc supports base64 and https URLs', () => {
-  assert.equal(getServiceImageSrc({ image_base64: 'abc' }), 'data:image/jpeg;base64,abc');
+test('getServiceImageSrc supports base64 and https URLs while blocking unsafe protocols', () => {
+  assert.equal(getServiceImageSrc({ image_base64: 'abc=' }), 'data:image/jpeg;base64,abc=');
+  assert.equal(getServiceImageSrc({ image_base64: 'abc" onerror="alert(1)' }), '');
   assert.equal(getServiceImageSrc({ imageUrl: 'https://example.com/a.jpg' }), 'https://example.com/a.jpg');
+  assert.equal(getServiceImageSrc({ imageUrl: 'javascript:alert(1)' }), '');
   assert.equal(getServiceImageSrc({}), '');
 });
 
-test('buildCsvText quotes cells and escapes inner quotes', () => {
-  const csv = buildCsvText(['Title', 'Price'], [['Heater "Pro"', '1500']]);
-  assert.equal(csv, '"Title","Price"\n"Heater ""Pro""","1500"');
+test('buildCsvText quotes cells, escapes quotes, and prevents formula injection', () => {
+  const csv = buildCsvText(['Title', 'Price'], [['Heater "Pro"', '1500'], ['=CMD("calc")', '+100']]);
+  assert.equal(csv, '"Title","Price"\n"Heater ""Pro""","1500"\n"\'=CMD(""calc"")","\'+100"');
 });
