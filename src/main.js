@@ -1,0 +1,954 @@
+import {
+  signInWithEmailAndPassword,
+  createUserWithEmailAndPassword,
+  signOut,
+  onAuthStateChanged,
+} from 'firebase/auth';
+import {
+  collection,
+  doc,
+  getDoc,
+  setDoc,
+  updateDoc,
+  deleteDoc,
+  addDoc,
+  onSnapshot,
+  query,
+  where,
+  orderBy,
+  serverTimestamp,
+  increment,
+} from 'firebase/firestore';
+import { auth, db } from './firebase.js';
+
+const root = document.getElementById('app');
+
+const state = {
+  user: null,
+  profile: null,
+  authMode: 'login', // 'login' | 'register'
+  authError: '',
+  authSuccess: '',
+  authBusy: false,
+  tab: 'overview', // overview | services | users | bookings | transactions | feedbacks | chats
+  serviceFilter: 'all', // all | Pending | Approved | Rejected
+  userRoleFilter: 'all',
+  search: '',
+  services: [],
+  users: [],
+  bookings: [],
+  transactions: [],
+  feedbacks: [],
+  chats: [],
+  activeChatId: null,
+  messages: [],
+  unsubscribers: [],
+  chatMsgUnsub: null,
+};
+
+function esc(value) {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function formatDate(val) {
+  if (!val) return '-';
+  const d = typeof val?.toDate === 'function' ? val.toDate() : new Date(val);
+  if (Number.isNaN(d.getTime())) return '-';
+  return d.toLocaleDateString('en-US', {
+    year: 'numeric',
+    month: 'short',
+    day: 'numeric',
+  });
+}
+
+function getServiceImageSrc(s) {
+  const b64 = s.image_base64 || s.imageBase64;
+  if (b64) return `data:image/jpeg;base64,${b64}`;
+  const url = s.image_url || s.imageUrl;
+  if (url && String(url).startsWith('http')) return url;
+  return '';
+}
+
+function clearSubscriptions() {
+  state.unsubscribers.forEach((u) => {
+    try {
+      u();
+    } catch (_) {}
+  });
+  state.unsubscribers = [];
+  if (state.chatMsgUnsub) {
+    state.chatMsgUnsub();
+    state.chatMsgUnsub = null;
+  }
+}
+
+function subscribeAll() {
+  clearSubscriptions();
+
+  const u1 = onSnapshot(collection(db, 'Services'), (snap) => {
+    state.services = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+    render();
+  });
+
+  const u2 = onSnapshot(collection(db, 'users'), (snap) => {
+    state.users = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+    render();
+  });
+
+  const u3 = onSnapshot(collection(db, 'bookings'), (snap) => {
+    state.bookings = snap.docs
+      .map((d) => ({ id: d.id, ...d.data() }))
+      .sort((a, b) => (b.timestamp?.seconds || 0) - (a.timestamp?.seconds || 0));
+    render();
+  });
+
+  const u4 = onSnapshot(collection(db, 'transactions'), (snap) => {
+    state.transactions = snap.docs
+      .map((d) => ({ id: d.id, ...d.data() }))
+      .sort((a, b) => (b.timestamp?.seconds || 0) - (a.timestamp?.seconds || 0));
+    render();
+  });
+
+  const u5 = onSnapshot(collection(db, 'feedbacks'), (snap) => {
+    state.feedbacks = snap.docs
+      .map((d) => ({ id: d.id, ...d.data() }))
+      .sort((a, b) => String(b.created_at || '').localeCompare(String(a.created_at || '')));
+    render();
+  });
+
+  const qChats = query(
+    collection(db, 'chats'),
+    where('users', 'array-contains', state.user.uid)
+  );
+  const u6 = onSnapshot(qChats, (snap) => {
+    state.chats = snap.docs
+      .map((d) => ({ id: d.id, ...d.data() }))
+      .sort(
+        (a, b) =>
+          (b.lastMessageTime?.seconds || 0) - (a.lastMessageTime?.seconds || 0)
+      );
+    render();
+  });
+
+  state.unsubscribers.push(u1, u2, u3, u4, u5, u6);
+}
+
+function openChat(chatId) {
+  state.activeChatId = chatId;
+  if (state.chatMsgUnsub) {
+    state.chatMsgUnsub();
+    state.chatMsgUnsub = null;
+  }
+
+  // Clear unread counter for Admin
+  updateDoc(doc(db, 'chats', chatId), {
+    [`unreadCount.${state.user.uid}`]: 0,
+  }).catch(() => {});
+
+  const qMsgs = query(
+    collection(db, 'chats', chatId, 'messages'),
+    orderBy('timestamp', 'asc')
+  );
+  state.chatMsgUnsub = onSnapshot(qMsgs, (snap) => {
+    state.messages = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+    render();
+    const box = document.getElementById('chat-messages');
+    if (box) box.scrollTop = box.scrollHeight;
+  });
+  render();
+}
+
+async function sendAdminNotification(userId, title, body, type, data = {}) {
+  if (!userId) return;
+  await addDoc(collection(db, 'notifications'), {
+    userId,
+    title,
+    body,
+    type,
+    data,
+    isRead: false,
+    timestamp: serverTimestamp(),
+  });
+}
+
+async function updateServiceStatus(serviceId, approvedStatus, isActive) {
+  const target = state.services.find((s) => s.id === serviceId);
+  await updateDoc(doc(db, 'Services', serviceId), {
+    approved_status: approvedStatus,
+    is_active: isActive,
+    updated_date: serverTimestamp(),
+  });
+
+  const providerId = target?.provider_id || target?.providerId;
+  if (providerId) {
+    await sendAdminNotification(
+      providerId,
+      `Service ${approvedStatus}`,
+      `Your service "${target.title || 'Service'}" has been ${approvedStatus.toLowerCase()} by Admin.`,
+      'service_status',
+      { serviceId }
+    );
+  }
+}
+
+async function removeService(serviceId) {
+  if (!confirm('Delete this service permanently?')) return;
+  await deleteDoc(doc(db, 'Services', serviceId));
+}
+
+async function updateBookingStatus(bookingId, status) {
+  await updateDoc(doc(db, 'bookings', bookingId), {
+    bookingStatus: status,
+  });
+}
+
+async function sendChatMessage(text) {
+  const chat = state.chats.find((c) => c.id === state.activeChatId);
+  if (!chat || !text.trim()) return;
+  const receiverId = (chat.users || []).find((u) => u !== state.user.uid) || '';
+
+  await addDoc(collection(db, 'chats', chat.id, 'messages'), {
+    senderId: state.user.uid,
+    text: text.trim(),
+    timestamp: serverTimestamp(),
+    isRead: false,
+  });
+
+  const updates = {
+    lastMessage: text.trim(),
+    lastMessageTime: serverTimestamp(),
+    lastSenderId: state.user.uid,
+  };
+  if (receiverId) {
+    updates[`unreadCount.${receiverId}`] = increment(1);
+  }
+  await setDoc(doc(db, 'chats', chat.id), updates, { merge: true });
+
+  if (receiverId) {
+    await sendAdminNotification(
+      receiverId,
+      'New Message from Admin',
+      text.trim(),
+      'chat',
+      { chatRoomId: chat.id, senderId: state.user.uid }
+    );
+  }
+}
+
+function getUserName(uid) {
+  const u = state.users.find((x) => x.id === uid || x.uid === uid);
+  return u?.name || u?.email || uid || 'Unknown';
+}
+
+function statusBadge(status) {
+  const s = String(status || 'Pending');
+  const lower = s.toLowerCase();
+  if (lower === 'approved' || lower === 'active' || lower === 'completed') {
+    return `<span class="badge badge-approved">${esc(s)}</span>`;
+  }
+  if (lower === 'rejected' || lower === 'cancelled') {
+    return `<span class="badge badge-rejected">${esc(s)}</span>`;
+  }
+  return `<span class="badge badge-pending">${esc(s)}</span>`;
+}
+
+function renderAuth() {
+  const isRegister = state.authMode === 'register';
+  root.innerHTML = `
+    <div class="auth-shell">
+      <div class="auth-card">
+        <div class="brand-badge">Elite Services Hub • Admin</div>
+        <h1 class="auth-title">${isRegister ? 'Create Admin Account' : 'Admin Sign In'}</h1>
+        <p class="auth-sub">
+          ${
+            isRegister
+              ? 'Register a new Admin account in Firebase for this portal.'
+              : 'Sign in with an Admin account to approve services and manage users.'
+          }
+        </p>
+
+        ${state.authError ? `<div class="alert alert-error">${esc(state.authError)}</div>` : ''}
+        ${state.authSuccess ? `<div class="alert alert-success">${esc(state.authSuccess)}</div>` : ''}
+
+        <form id="auth-form">
+          ${
+            isRegister
+              ? `
+            <div class="field">
+              <label>Admin Name</label>
+              <input class="input" id="auth-name" type="text" placeholder="Admin" required />
+            </div>
+            `
+              : ''
+          }
+          <div class="field">
+            <label>Email</label>
+            <input class="input" id="auth-email" type="email" placeholder="admin@gmail.com" required />
+          </div>
+          <div class="field">
+            <label>Password</label>
+            <input class="input" id="auth-password" type="password" placeholder="Minimum 6 characters" minlength="6" required />
+          </div>
+          <button class="btn btn-primary w-full" type="submit" ${state.authBusy ? 'disabled' : ''}>
+            ${state.authBusy ? 'Please wait...' : isRegister ? 'Create Admin Account' : 'Sign In'}
+          </button>
+        </form>
+
+        <div style="margin-top:16px;text-align:center;">
+          <button class="btn btn-ghost btn-sm" id="toggle-auth-mode" type="button">
+            ${isRegister ? 'Already have an Admin account? Sign In' : 'Need an Admin account? Register Admin'}
+          </button>
+        </div>
+      </div>
+    </div>
+  `;
+
+  document.getElementById('toggle-auth-mode').onclick = () => {
+    state.authMode = isRegister ? 'login' : 'register';
+    state.authError = '';
+    state.authSuccess = '';
+    render();
+  };
+
+  document.getElementById('auth-form').onsubmit = async (e) => {
+    e.preventDefault();
+    const email = document.getElementById('auth-email').value.trim();
+    const password = document.getElementById('auth-password').value;
+    state.authBusy = true;
+    state.authError = '';
+    state.authSuccess = '';
+    render();
+
+    try {
+      if (isRegister) {
+        const name = document.getElementById('auth-name').value.trim() || 'Admin';
+        const cred = await createUserWithEmailAndPassword(auth, email, password);
+        await setDoc(
+          doc(db, 'users', cred.user.uid),
+          {
+            uid: cred.user.uid,
+            name,
+            email,
+            phone: '0000-0000000',
+            role: 'Admin',
+            createdAt: serverTimestamp(),
+          },
+          { merge: true }
+        );
+      } else {
+        await signInWithEmailAndPassword(auth, email, password);
+      }
+    } catch (err) {
+      state.authError = err.message || 'Authentication failed';
+    } finally {
+      state.authBusy = false;
+      render();
+    }
+  };
+}
+
+function renderOverview() {
+  const pending = state.services.filter(
+    (s) => (s.approved_status || 'Pending').toLowerCase() === 'pending'
+  );
+  const approved = state.services.filter(
+    (s) => (s.approved_status || '').toLowerCase() === 'approved'
+  );
+  const customers = state.users.filter(
+    (u) => String(u.role || '').toLowerCase() === 'customer'
+  );
+  const providers = state.users.filter((u) =>
+    String(u.role || '').toLowerCase().includes('provider')
+  );
+
+  return `
+    <div class="stats-grid">
+      <div class="stat-card">
+        <div class="stat-label">Total Services</div>
+        <div class="stat-value">${state.services.length}</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-label">Pending Approvals</div>
+        <div class="stat-value">${pending.length}</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-label">Approved Services</div>
+        <div class="stat-value">${approved.length}</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-label">Customers / Providers</div>
+        <div class="stat-value">${customers.length} / ${providers.length}</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-label">Total Bookings</div>
+        <div class="stat-value">${state.bookings.length}</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-label">Feedbacks</div>
+        <div class="stat-value">${state.feedbacks.length}</div>
+      </div>
+    </div>
+
+    <div class="panel">
+      <div class="toolbar">
+        <h3>Pending Service Approvals (${pending.length})</h3>
+        <button class="btn btn-outline btn-sm" data-goto-tab="services">Manage All Services</button>
+      </div>
+      ${
+        pending.length === 0
+          ? '<p style="color:var(--muted);font-size:13px;">No pending services right now.</p>'
+          : renderServicesTable(pending.slice(0, 8))
+      }
+    </div>
+  `;
+}
+
+function renderServicesTable(list) {
+  if (list.length === 0) {
+    return '<p style="color:var(--muted);font-size:13px;">No matching services found.</p>';
+  }
+  return `
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Service</th>
+            <th>Category</th>
+            <th>Provider</th>
+            <th>Price</th>
+            <th>Status</th>
+            <th>Active</th>
+            <th>Actions</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${list
+            .map((s) => {
+              const img = getServiceImageSrc(s);
+              const status = s.approved_status || s.approvedStatus || 'Pending';
+              const isActive = s.is_active ?? s.isActive ?? false;
+              return `
+                <tr>
+                  <td>
+                    <div style="display:flex;align-items:center;gap:10px;">
+                      ${
+                        img
+                          ? `<img class="thumb" src="${esc(img)}" alt="" />`
+                          : `<div class="thumb"></div>`
+                      }
+                      <div>
+                        <div style="font-weight:600;">${esc(s.title || 'Untitled')}</div>
+                        <div style="font-size:11.5px;color:var(--muted);">${esc(s.location || '')}</div>
+                      </div>
+                    </div>
+                  </td>
+                  <td>${esc(s.category_id || s.categoryId || '-')}</td>
+                  <td>${esc(getUserName(s.provider_id || s.providerId))}</td>
+                  <td>PKR ${esc(s.price || '0')}</td>
+                  <td>${statusBadge(status)}</td>
+                  <td>${isActive ? '<span class="badge badge-approved">Live</span>' : '<span class="badge badge-neutral">Hidden</span>'}</td>
+                  <td>
+                    <div class="actions-row">
+                      <button class="btn btn-success btn-sm" data-approve="${esc(s.id)}">Approve</button>
+                      <button class="btn btn-danger btn-sm" data-reject="${esc(s.id)}">Reject</button>
+                      <button class="btn btn-outline btn-sm" data-toggle-active="${esc(s.id)}" data-current-active="${isActive ? '1' : '0'}" data-current-status="${esc(status)}">
+                        ${isActive ? 'Deactivate' : 'Activate'}
+                      </button>
+                      <button class="btn btn-ghost btn-sm" data-delete-service="${esc(s.id)}">Delete</button>
+                    </div>
+                  </td>
+                </tr>
+              `;
+            })
+            .join('')}
+        </tbody>
+      </table>
+    </div>
+  `;
+}
+
+function renderServicesTab() {
+  const q = state.search.toLowerCase();
+  const filtered = state.services.filter((s) => {
+    const status = String(s.approved_status || s.approvedStatus || 'Pending');
+    const matchesStatus =
+      state.serviceFilter === 'all' ||
+      status.toLowerCase() === state.serviceFilter.toLowerCase();
+    const matchesSearch =
+      !q ||
+      String(s.title || '').toLowerCase().includes(q) ||
+      String(s.category_id || '').toLowerCase().includes(q) ||
+      String(s.location || '').toLowerCase().includes(q);
+    return matchesStatus && matchesSearch;
+  });
+
+  return `
+    <div class="panel">
+      <div class="toolbar">
+        <div class="tabs">
+          ${['all', 'Pending', 'Approved', 'Rejected']
+            .map(
+              (f) =>
+                `<button class="tab-btn ${state.serviceFilter === f ? 'active' : ''}" data-service-filter="${f}">${f === 'all' ? 'All' : f}</button>`
+            )
+            .join('')}
+        </div>
+        <input class="input" id="search-input" style="max-width:260px;" placeholder="Search services..." value="${esc(state.search)}" />
+      </div>
+      ${renderServicesTable(filtered)}
+    </div>
+  `;
+}
+
+function renderUsersTab() {
+  const q = state.search.toLowerCase();
+  const filtered = state.users.filter((u) => {
+    const role = String(u.role || '');
+    const matchesRole =
+      state.userRoleFilter === 'all' ||
+      (state.userRoleFilter === 'provider' && role.toLowerCase().includes('provider')) ||
+      role.toLowerCase() === state.userRoleFilter.toLowerCase();
+    const matchesSearch =
+      !q ||
+      String(u.name || '').toLowerCase().includes(q) ||
+      String(u.email || '').toLowerCase().includes(q) ||
+      String(u.phone || '').toLowerCase().includes(q);
+    return matchesRole && matchesSearch;
+  });
+
+  return `
+    <div class="panel">
+      <div class="toolbar">
+        <div class="tabs">
+          ${[
+            ['all', 'All'],
+            ['customer', 'Customers'],
+            ['provider', 'Service Providers'],
+            ['admin', 'Admins'],
+          ]
+            .map(
+              ([val, label]) =>
+                `<button class="tab-btn ${state.userRoleFilter === val ? 'active' : ''}" data-user-filter="${val}">${label}</button>`
+            )
+            .join('')}
+        </div>
+        <input class="input" id="search-input" style="max-width:260px;" placeholder="Search users..." value="${esc(state.search)}" />
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Name</th>
+              <th>Email</th>
+              <th>Phone</th>
+              <th>Role</th>
+              <th>Status</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${filtered
+              .map(
+                (u) => `
+              <tr>
+                <td style="font-weight:600;">${esc(u.name || '-')}</td>
+                <td>${esc(u.email || '-')}</td>
+                <td>${esc(u.phone || '-')}</td>
+                <td><span class="badge badge-neutral">${esc(u.role || '-')}</span></td>
+                <td>${u.isOnline ? '<span class="badge badge-approved">Online</span>' : '<span class="badge badge-neutral">Offline</span>'}</td>
+              </tr>
+            `
+              )
+              .join('')}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  `;
+}
+
+function renderBookingsTab() {
+  return `
+    <div class="panel">
+      <div class="toolbar"><h3>All Bookings (${state.bookings.length})</h3></div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Service</th>
+              <th>Customer</th>
+              <th>Provider</th>
+              <th>Price</th>
+              <th>Status</th>
+              <th>Update</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${state.bookings
+              .map(
+                (b) => `
+              <tr>
+                <td>
+                  <div style="font-weight:600;">${esc(b.title || '-')}</div>
+                  <div style="font-size:11.5px;color:var(--muted);">${esc(b.location || '')}</div>
+                </td>
+                <td>${esc(getUserName(b.userId))}</td>
+                <td>${esc(getUserName(b.providerId))}</td>
+                <td>PKR ${esc(b.price || '0')}</td>
+                <td>${statusBadge(b.bookingStatus || 'Pending')}</td>
+                <td>
+                  <select class="input" style="width:130px;padding:6px 8px;" data-booking-status="${esc(b.id)}">
+                    ${['Pending', 'Active', 'Cancelled']
+                      .map(
+                        (st) =>
+                          `<option value="${st}" ${(b.bookingStatus || 'Pending') === st ? 'selected' : ''}>${st}</option>`
+                      )
+                      .join('')}
+                  </select>
+                </td>
+              </tr>
+            `
+              )
+              .join('')}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  `;
+}
+
+function renderTransactionsTab() {
+  return `
+    <div class="panel">
+      <div class="toolbar"><h3>Transactions (${state.transactions.length})</h3></div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Title</th>
+              <th>User</th>
+              <th>Amount</th>
+              <th>Status</th>
+              <th>Date</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${state.transactions
+              .map(
+                (t) => `
+              <tr>
+                <td style="font-weight:600;">${esc(t.title || '-')}</td>
+                <td>${esc(getUserName(t.userId))}</td>
+                <td>PKR ${esc(t.amount || '0')}</td>
+                <td>${statusBadge(t.status || 'Completed')}</td>
+                <td>${esc(formatDate(t.timestamp))}</td>
+              </tr>
+            `
+              )
+              .join('')}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  `;
+}
+
+function renderFeedbacksTab() {
+  return `
+    <div class="panel">
+      <div class="toolbar"><h3>Customer Feedbacks (${state.feedbacks.length})</h3></div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Rating</th>
+              <th>Comment</th>
+              <th>Provider</th>
+              <th>Image</th>
+              <th>Date</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${state.feedbacks
+              .map((f) => {
+                const img = f.image_base64
+                  ? `data:image/jpeg;base64,${f.image_base64}`
+                  : f.image_url || '';
+                return `
+                  <tr>
+                    <td><span class="badge badge-pending">★ ${esc(f.rating ?? 0)}</span></td>
+                    <td>${esc(f.comment || '-')}</td>
+                    <td>${esc(getUserName(f.provider_id))}</td>
+                    <td>${img ? `<img class="thumb" src="${esc(img)}" alt="" />` : '-'}</td>
+                    <td>${esc(formatDate(f.created_at))}</td>
+                  </tr>
+                `;
+              })
+              .join('')}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  `;
+}
+
+function renderChatsTab() {
+  const activeChat = state.chats.find((c) => c.id === state.activeChatId);
+  return `
+    <div class="chat-shell">
+      <div class="chat-list">
+        ${
+          state.chats.length === 0
+            ? '<p style="padding:16px;color:var(--muted);font-size:13px;">No support messages yet.</p>'
+            : state.chats
+                .map((c) => {
+                  const otherId = (c.users || []).find((u) => u !== state.user.uid) || '';
+                  const otherInfo = c.userInfo?.[otherId];
+                  const name = otherInfo?.name || getUserName(otherId);
+                  const unread = c.unreadCount?.[state.user.uid] || 0;
+                  return `
+                    <button class="chat-item ${c.id === state.activeChatId ? 'active' : ''}" data-open-chat="${esc(c.id)}">
+                      <div style="display:flex;justify-content:space-between;align-items:center;">
+                        <strong style="font-size:13px;">${esc(name)}</strong>
+                        ${unread > 0 ? `<span class="badge badge-pending">${unread}</span>` : ''}
+                      </div>
+                      <div style="font-size:12px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">
+                        ${esc(c.lastMessage || 'No messages yet')}
+                      </div>
+                    </button>
+                  `;
+                })
+                .join('')
+        }
+      </div>
+      <div class="chat-box">
+        ${
+          !activeChat
+            ? '<div style="margin:auto;color:var(--muted);font-size:13px;">Select a conversation to reply</div>'
+            : `
+          <div class="chat-messages" id="chat-messages">
+            ${state.messages
+              .map(
+                (m) => `
+              <div class="msg ${m.senderId === state.user.uid ? 'mine' : 'theirs'}">
+                ${esc(m.text)}
+              </div>
+            `
+              )
+              .join('')}
+          </div>
+          <form class="chat-form" id="chat-form">
+            <input class="input" id="chat-input" type="text" placeholder="Type reply..." autocomplete="off" required />
+            <button class="btn btn-primary" type="submit">Send</button>
+          </form>
+        `
+        }
+      </div>
+    </div>
+  `;
+}
+
+function renderDashboard() {
+  const pendingCount = state.services.filter(
+    (s) => (s.approved_status || 'Pending').toLowerCase() === 'pending'
+  ).length;
+  const unreadChats = state.chats.reduce(
+    (sum, c) => sum + (c.unreadCount?.[state.user.uid] || 0),
+    0
+  );
+
+  const navItems = [
+    ['overview', 'Overview', ''],
+    ['services', 'Services', pendingCount || ''],
+    ['users', 'Users', state.users.length || ''],
+    ['bookings', 'Bookings', state.bookings.length || ''],
+    ['transactions', 'Transactions', ''],
+    ['feedbacks', 'Feedbacks', ''],
+    ['chats', 'Admin Chat', unreadChats || ''],
+  ];
+
+  const titles = {
+    overview: 'Admin Overview',
+    services: 'Service Approvals & Listings',
+    users: 'Users Directory',
+    bookings: 'Bookings Management',
+    transactions: 'Transaction History',
+    feedbacks: 'Customer Feedbacks',
+    chats: 'Support & Provider Inbox',
+  };
+
+  let bodyHtml = '';
+  if (state.tab === 'overview') bodyHtml = renderOverview();
+  else if (state.tab === 'services') bodyHtml = renderServicesTab();
+  else if (state.tab === 'users') bodyHtml = renderUsersTab();
+  else if (state.tab === 'bookings') bodyHtml = renderBookingsTab();
+  else if (state.tab === 'transactions') bodyHtml = renderTransactionsTab();
+  else if (state.tab === 'feedbacks') bodyHtml = renderFeedbacksTab();
+  else if (state.tab === 'chats') bodyHtml = renderChatsTab();
+
+  root.innerHTML = `
+    <div class="layout">
+      <aside class="sidebar">
+        <div class="sidebar-brand">
+          <h2>Elite Services Hub</h2>
+          <span>Admin Control Panel</span>
+        </div>
+        <div class="nav-list">
+          ${navItems
+            .map(
+              ([id, label, badge]) => `
+            <button class="nav-item ${state.tab === id ? 'active' : ''}" data-tab="${id}">
+              <span>${label}</span>
+              ${badge !== '' ? `<span class="pill">${badge}</span>` : ''}
+            </button>
+          `
+            )
+            .join('')}
+        </div>
+        <button class="btn btn-outline w-full" id="logout-btn" style="margin-top:16px;">Logout</button>
+      </aside>
+      <div class="main">
+        <header class="topbar">
+          <h1>${titles[state.tab]}</h1>
+          <div style="font-size:12.5px;color:var(--muted);">
+            Signed in as <strong>${esc(state.profile?.name || state.user.email)}</strong>
+          </div>
+        </header>
+        <main class="content">${bodyHtml}</main>
+      </div>
+    </div>
+  `;
+
+  document.getElementById('logout-btn').onclick = () => signOut(auth);
+
+  document.querySelectorAll('[data-tab]').forEach((el) => {
+    el.onclick = () => {
+      state.tab = el.dataset.tab;
+      state.search = '';
+      render();
+    };
+  });
+
+  document.querySelectorAll('[data-goto-tab]').forEach((el) => {
+    el.onclick = () => {
+      state.tab = el.dataset.gotoTab;
+      render();
+    };
+  });
+
+  document.querySelectorAll('[data-service-filter]').forEach((el) => {
+    el.onclick = () => {
+      state.serviceFilter = el.dataset.serviceFilter;
+      render();
+    };
+  });
+
+  document.querySelectorAll('[data-user-filter]').forEach((el) => {
+    el.onclick = () => {
+      state.userRoleFilter = el.dataset.userFilter;
+      render();
+    };
+  });
+
+  const searchInput = document.getElementById('search-input');
+  if (searchInput) {
+    searchInput.oninput = (e) => {
+      state.search = e.target.value;
+      const pos = e.target.selectionStart;
+      render();
+      const again = document.getElementById('search-input');
+      if (again) {
+        again.focus();
+        again.setSelectionRange(pos, pos);
+      }
+    };
+  }
+
+  document.querySelectorAll('[data-approve]').forEach((el) => {
+    el.onclick = () => updateServiceStatus(el.dataset.approve, 'Approved', true);
+  });
+
+  document.querySelectorAll('[data-reject]').forEach((el) => {
+    el.onclick = () => updateServiceStatus(el.dataset.reject, 'Rejected', false);
+  });
+
+  document.querySelectorAll('[data-toggle-active]').forEach((el) => {
+    el.onclick = () => {
+      const next = el.dataset.currentActive !== '1';
+      updateServiceStatus(el.dataset.toggleActive, el.dataset.currentStatus, next);
+    };
+  });
+
+  document.querySelectorAll('[data-delete-service]').forEach((el) => {
+    el.onclick = () => removeService(el.dataset.deleteService);
+  });
+
+  document.querySelectorAll('[data-booking-status]').forEach((el) => {
+    el.onchange = (e) => updateBookingStatus(el.dataset.bookingStatus, e.target.value);
+  });
+
+  document.querySelectorAll('[data-open-chat]').forEach((el) => {
+    el.onclick = () => openChat(el.dataset.openChat);
+  });
+
+  const chatForm = document.getElementById('chat-form');
+  if (chatForm) {
+    chatForm.onsubmit = async (e) => {
+      e.preventDefault();
+      const input = document.getElementById('chat-input');
+      const txt = input.value;
+      input.value = '';
+      await sendChatMessage(txt);
+    };
+  }
+}
+
+function render() {
+  if (!state.user || !state.profile) {
+    renderAuth();
+  } else {
+    renderDashboard();
+  }
+}
+
+onAuthStateChanged(auth, async (user) => {
+  clearSubscriptions();
+  if (!user) {
+    state.user = null;
+    state.profile = null;
+    render();
+    return;
+  }
+
+  try {
+    const snap = await getDoc(doc(db, 'users', user.uid));
+    const data = snap.exists() ? snap.data() : null;
+    const role = String(data?.role || '').trim().toLowerCase();
+    const isAdmin =
+      role === 'admin' || String(user.email || '').toLowerCase() === 'admin@gmail.com';
+
+    if (!isAdmin) {
+      await signOut(auth);
+      state.user = null;
+      state.profile = null;
+      state.authError = 'Access denied: Only Admin accounts can sign in here.';
+      render();
+      return;
+    }
+
+    state.user = user;
+    state.profile = data || { name: 'Admin', email: user.email, role: 'Admin' };
+    state.authError = '';
+    subscribeAll();
+    render();
+  } catch (err) {
+    state.authError = err.message || 'Unable to verify Admin account.';
+    await signOut(auth);
+  }
+});
+
+render();
