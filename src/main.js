@@ -44,6 +44,7 @@ const state = {
   loadingData: true,
   selectedServiceId: null,
   confirmDeleteId: null,
+  confirmRejectId: null,
   toasts: [],
   unsubscribers: [],
   chatMsgUnsub: null,
@@ -191,25 +192,36 @@ async function sendAdminNotification(userId, title, body, type, data = {}) {
   });
 }
 
-async function updateServiceStatus(serviceId, approvedStatus, isActive) {
+async function updateServiceStatus(serviceId, approvedStatus, isActive, rejectionReason = '') {
   try {
     const target = state.services.find((s) => s.id === serviceId);
-    await updateDoc(doc(db, 'Services', serviceId), {
+    const payload = {
       approved_status: approvedStatus,
       is_active: isActive,
       updated_date: serverTimestamp(),
-    });
+    };
+    if (approvedStatus === 'Rejected') {
+      payload.rejection_reason = rejectionReason || 'Please review your listing details and resubmit.';
+    } else if (approvedStatus === 'Approved') {
+      payload.rejection_reason = '';
+    }
+    await updateDoc(doc(db, 'Services', serviceId), payload);
 
     const providerId = target?.provider_id || target?.providerId;
     if (providerId) {
+      const reasonSuffix =
+        approvedStatus === 'Rejected' && payload.rejection_reason
+          ? ` Reason: ${payload.rejection_reason}`
+          : '';
       await sendAdminNotification(
         providerId,
         `Service ${approvedStatus}`,
-        `Your service "${target.title || 'Service'}" has been ${approvedStatus.toLowerCase()} by Admin.`,
+        `Your service "${target.title || 'Service'}" has been ${approvedStatus.toLowerCase()} by Admin.${reasonSuffix}`,
         'service_status',
         { serviceId }
       );
     }
+    state.confirmRejectId = null;
     showToast(`Service ${approvedStatus.toLowerCase()} (${isActive ? 'Live' : 'Hidden'}).`);
   } catch (err) {
     showToast(err.message || 'Failed to update service status.', 'error');
@@ -788,6 +800,11 @@ function renderModalsAndToasts() {
               <div class="detail-label">Status</div><div>${statusBadge(status)}</div>
               <div class="detail-label">Available Days</div><div>${esc(s.available_days || '-')}</div>
               <div class="detail-label">Account No.</div><div>${esc(s.account_number || '-')}</div>
+              ${
+                s.rejection_reason
+                  ? `<div class="detail-label">Rejection Reason</div><div style="color:var(--danger);font-weight:500;">${esc(s.rejection_reason)}</div>`
+                  : ''
+              }
             </div>
             <div style="font-size:13px;color:var(--muted);margin-bottom:16px;">
               <strong>Description:</strong><br/>${esc(s.description || 'No description provided.')}
@@ -800,6 +817,26 @@ function renderModalsAndToasts() {
         </div>
       `;
     }
+  } else if (state.confirmRejectId) {
+    const s = state.services.find((x) => x.id === state.confirmRejectId);
+    modalHtml = `
+      <div class="modal-backdrop" id="modal-backdrop">
+        <div class="modal-card" style="max-width:440px;">
+          <div class="modal-header">
+            <h3>Reject Service</h3>
+            <button class="btn btn-ghost btn-sm" id="close-modal">Cancel</button>
+          </div>
+          <p style="font-size:13px;color:var(--muted);margin-bottom:10px;">
+            Provide a reason for rejecting <strong>${esc(s?.title || 'this service')}</strong> (the provider will see this):
+          </p>
+          <textarea class="input" id="reject-reason-input" rows="3" placeholder="e.g. Unclear image or missing pricing details..."></textarea>
+          <div class="actions-row" style="justify-content:flex-end;margin-top:14px;">
+            <button class="btn btn-outline btn-sm" id="close-modal-2">Cancel</button>
+            <button class="btn btn-danger btn-sm" id="confirm-reject-btn">Reject Service</button>
+          </div>
+        </div>
+      </div>
+    `;
   } else if (state.confirmDeleteId) {
     const s = state.services.find((x) => x.id === state.confirmDeleteId);
     modalHtml = `
@@ -954,7 +991,11 @@ function renderDashboard() {
   });
 
   document.querySelectorAll('[data-reject]').forEach((el) => {
-    el.onclick = () => updateServiceStatus(el.dataset.reject, 'Rejected', false);
+    el.onclick = () => {
+      state.selectedServiceId = null;
+      state.confirmRejectId = el.dataset.reject;
+      render();
+    };
   });
 
   document.querySelectorAll('[data-toggle-active]').forEach((el) => {
@@ -981,6 +1022,7 @@ function renderDashboard() {
   const closeModal = () => {
     state.selectedServiceId = null;
     state.confirmDeleteId = null;
+    state.confirmRejectId = null;
     render();
   };
   const closeBtn = document.getElementById('close-modal');
@@ -991,6 +1033,13 @@ function renderDashboard() {
   if (backdrop) {
     backdrop.onclick = (e) => {
       if (e.target === backdrop) closeModal();
+    };
+  }
+  const confirmRejectBtn = document.getElementById('confirm-reject-btn');
+  if (confirmRejectBtn) {
+    confirmRejectBtn.onclick = () => {
+      const reason = document.getElementById('reject-reason-input')?.value.trim() || '';
+      updateServiceStatus(state.confirmRejectId, 'Rejected', false, reason);
     };
   }
   const confirmDeleteBtn = document.getElementById('confirm-delete-btn');
