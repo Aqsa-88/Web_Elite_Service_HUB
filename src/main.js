@@ -1,6 +1,5 @@
 import {
   signInWithEmailAndPassword,
-  createUserWithEmailAndPassword,
   signOut,
   onAuthStateChanged,
 } from 'firebase/auth';
@@ -290,34 +289,19 @@ function statusBadge(status) {
 }
 
 function renderAuth() {
-  const isRegister = state.authMode === 'register';
   root.innerHTML = `
     <div class="auth-shell">
       <div class="auth-card">
         <div class="brand-badge">Elite Services Hub • Admin</div>
-        <h1 class="auth-title">${isRegister ? 'Create Admin Account' : 'Admin Sign In'}</h1>
+        <h1 class="auth-title">Admin Sign In</h1>
         <p class="auth-sub">
-          ${
-            isRegister
-              ? 'Register a new Admin account in Firebase for this portal.'
-              : 'Sign in with an Admin account to approve services and manage users.'
-          }
+          Sign in with an authorized Admin account to approve services and manage users.
         </p>
 
         ${state.authError ? `<div class="alert alert-error">${esc(state.authError)}</div>` : ''}
         ${state.authSuccess ? `<div class="alert alert-success">${esc(state.authSuccess)}</div>` : ''}
 
         <form id="auth-form">
-          ${
-            isRegister
-              ? `
-            <div class="field">
-              <label>Admin Name</label>
-              <input class="input" id="auth-name" type="text" placeholder="Admin" required />
-            </div>
-            `
-              : ''
-          }
           <div class="field">
             <label>Email</label>
             <input class="input" id="auth-email" type="email" placeholder="admin@gmail.com" required />
@@ -327,25 +311,16 @@ function renderAuth() {
             <input class="input" id="auth-password" type="password" placeholder="Minimum 6 characters" minlength="6" required />
           </div>
           <button class="btn btn-primary w-full" type="submit" ${state.authBusy ? 'disabled' : ''}>
-            ${state.authBusy ? 'Please wait...' : isRegister ? 'Create Admin Account' : 'Sign In'}
+            ${state.authBusy ? 'Please wait...' : 'Sign In'}
           </button>
         </form>
 
-        <div style="margin-top:16px;text-align:center;">
-          <button class="btn btn-ghost btn-sm" id="toggle-auth-mode" type="button">
-            ${isRegister ? 'Already have an Admin account? Sign In' : 'Need an Admin account? Register Admin'}
-          </button>
-        </div>
+        <p style="margin-top:16px;text-align:center;font-size:12px;color:var(--muted);">
+          New Admin accounts can only be granted by an existing Admin or via Firebase Console.
+        </p>
       </div>
     </div>
   `;
-
-  document.getElementById('toggle-auth-mode').onclick = () => {
-    state.authMode = isRegister ? 'login' : 'register';
-    state.authError = '';
-    state.authSuccess = '';
-    render();
-  };
 
   document.getElementById('auth-form').onsubmit = async (e) => {
     e.preventDefault();
@@ -357,24 +332,7 @@ function renderAuth() {
     render();
 
     try {
-      if (isRegister) {
-        const name = document.getElementById('auth-name').value.trim() || 'Admin';
-        const cred = await createUserWithEmailAndPassword(auth, email, password);
-        await setDoc(
-          doc(db, 'users', cred.user.uid),
-          {
-            uid: cred.user.uid,
-            name,
-            email,
-            phone: '0000-0000000',
-            role: 'Admin',
-            createdAt: serverTimestamp(),
-          },
-          { merge: true }
-        );
-      } else {
-        await signInWithEmailAndPassword(auth, email, password);
-      }
+      await signInWithEmailAndPassword(auth, email, password);
     } catch (err) {
       state.authError = err.message || 'Authentication failed';
     } finally {
@@ -581,6 +539,7 @@ function renderUsersTab() {
               <th>Phone</th>
               <th>Role</th>
               <th>Status</th>
+              <th>Manage Role</th>
             </tr>
           </thead>
           <tbody>
@@ -593,6 +552,16 @@ function renderUsersTab() {
                 <td>${esc(u.phone || '-')}</td>
                 <td><span class="badge badge-neutral">${esc(u.role || '-')}</span></td>
                 <td>${u.isOnline ? '<span class="badge badge-approved">Online</span>' : '<span class="badge badge-neutral">Offline</span>'}</td>
+                <td>
+                  <select class="input" style="width:150px;padding:6px 8px;" data-user-role="${esc(u.id)}" ${u.id === state.user.uid ? 'disabled' : ''}>
+                    ${['Customer', 'ServiceProvider', 'Admin']
+                      .map(
+                        (r) =>
+                          `<option value="${r}" ${String(u.role || '').toLowerCase() === r.toLowerCase() || (r === 'ServiceProvider' && String(u.role || '').toLowerCase() === 'service provider') ? 'selected' : ''}>${r}</option>`
+                      )
+                      .join('')}
+                  </select>
+                </td>
               </tr>
             `
               )
@@ -1031,6 +1000,19 @@ function renderDashboard() {
 
   document.querySelectorAll('[data-booking-status]').forEach((el) => {
     el.onchange = (e) => updateBookingStatus(el.dataset.bookingStatus, e.target.value);
+  });
+
+  document.querySelectorAll('[data-user-role]').forEach((el) => {
+    el.onchange = async (e) => {
+      try {
+        await updateDoc(doc(db, 'users', el.dataset.userRole), {
+          role: e.target.value,
+        });
+        showToast(`User role updated to ${e.target.value}.`);
+      } catch (err) {
+        showToast(err.message || 'Failed to update user role.', 'error');
+      }
+    };
   });
 
   document.querySelectorAll('[data-open-chat]').forEach((el) => {
