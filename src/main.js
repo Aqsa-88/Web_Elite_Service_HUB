@@ -84,7 +84,7 @@ function clearSubscriptions() {
   state.unsubscribers.forEach((u) => {
     try {
       u();
-    } catch (_) {}
+    } catch (_) { }
   });
   state.unsubscribers = [];
   if (state.chatMsgUnsub) {
@@ -166,7 +166,7 @@ function subscribeAll() {
         commissionRate: 0.1,
         updatedAt: serverTimestamp(),
       };
-      await setDoc(doc(db, 'platform_wallet', 'default'), defaults, { merge: true }).catch(() => {});
+      await setDoc(doc(db, 'platform_wallet', 'default'), defaults, { merge: true }).catch(() => { });
       state.wallet = defaults;
     } else {
       state.wallet = snap.data();
@@ -187,7 +187,7 @@ function openChat(chatId) {
   // Clear unread counter for Admin
   updateDoc(doc(db, 'chats', chatId), {
     [`unreadCount.${state.user.uid}`]: 0,
-  }).catch(() => {});
+  }).catch(() => { });
 
   const qMsgs = query(
     collection(db, 'chats', chatId, 'messages'),
@@ -270,7 +270,7 @@ async function removeService(serviceId) {
 async function releaseBookingSlotIfAny(booking) {
   if (!booking?.serviceId || !booking?.scheduledDate || !booking?.scheduledTime) return;
   const slotId = buildSlotDocId(booking.serviceId, booking.scheduledDate, booking.scheduledTime);
-  await deleteDoc(doc(db, 'booked_slots', slotId)).catch(() => {});
+  await deleteDoc(doc(db, 'booked_slots', slotId)).catch(() => { });
 }
 
 async function updateBookingStatus(bookingId, status) {
@@ -350,7 +350,7 @@ async function resolveComplaint(complaintId, status, responseText, issueRefund =
       }
       await updateDoc(doc(db, 'admin_commissions', c.booking_id), {
         status: 'Refunded',
-      }).catch(() => {});
+      }).catch(() => { });
       refundRecorded = true;
     }
 
@@ -387,14 +387,14 @@ async function removeFeedback(feedbackId) {
         query(collection(db, 'feedbacks'), where('service_id', '==', serviceId))
       );
       if (snap.empty) {
-        await updateDoc(doc(db, 'Services', serviceId), { rating: 0 }).catch(() => {});
+        await updateDoc(doc(db, 'Services', serviceId), { rating: 0 }).catch(() => { });
       } else {
         const total = snap.docs.reduce((acc, d) => {
           const val = Number.parseFloat(d.data()?.rating ?? 0);
           return acc + (Number.isNaN(val) ? 0 : val);
         }, 0);
         const avg = Number((total / snap.docs.length).toFixed(1));
-        await updateDoc(doc(db, 'Services', serviceId), { rating: avg }).catch(() => {});
+        await updateDoc(doc(db, 'Services', serviceId), { rating: avg }).catch(() => { });
       }
     }
     showToast('Feedback removed and rating recalculated.');
@@ -579,11 +579,10 @@ function renderOverview() {
         <h3>Pending Service Approvals (${pending.length})</h3>
         <button class="btn btn-outline btn-sm" data-goto-tab="services">Manage All Services</button>
       </div>
-      ${
-        pending.length === 0
-          ? '<p style="color:var(--muted);font-size:13px;">No pending services right now.</p>'
-          : renderServicesTable(pending.slice(0, 8))
-      }
+      ${pending.length === 0
+      ? '<p style="color:var(--muted);font-size:13px;">No pending services right now.</p>'
+      : renderServicesTable(pending.slice(0, 8))
+    }
     </div>
   `;
 }
@@ -608,31 +607,29 @@ function renderServicesTable(list) {
         </thead>
         <tbody>
           ${list
-            .map((s) => {
-              const img = getServiceImageSrc(s);
-              const status = s.approved_status || s.approvedStatus || 'Pending';
-              const isActive = s.is_active ?? s.isActive ?? false;
-              return `
+      .map((s) => {
+        const img = getServiceImageSrc(s);
+        const status = s.approved_status || s.approvedStatus || 'Pending';
+        const isActive = s.is_active ?? s.isActive ?? false;
+        return `
                 <tr>
                   <td>
                     <div style="display:flex;align-items:center;gap:10px;">
-                      ${
-                        img
-                          ? `<img class="thumb" src="${esc(img)}" alt="" />`
-                          : `<div class="thumb"></div>`
-                      }
+                      ${img
+            ? `<img class="thumb" src="${esc(img)}" alt="" />`
+            : `<div class="thumb"></div>`
+          }
                       <div>
                         <div style="font-weight:600;">
                           ${esc(s.title || 'Untitled')}
-                          ${
-                            isBoostActive(s)
-                              ? '<span class="badge badge-approved" style="margin-left:6px;font-size:10px;">Featured</span>'
-                              : (s.is_featured
-                                  ? '<span class="badge badge-neutral" style="margin-left:6px;font-size:10px;">Boost Expired</span>'
-                                  : (Number(s.requested_boost_days || 0) > 0
-                                      ? `<span class="badge badge-pending" style="margin-left:6px;font-size:10px;">Boost Req: ${esc(s.requested_boost_days)}d</span>`
-                                      : ''))
-                          }
+                          ${isBoostActive(s)
+            ? '<span class="badge badge-approved" style="margin-left:6px;font-size:10px;">Featured</span>'
+            : (s.is_featured
+              ? '<span class="badge badge-neutral" style="margin-left:6px;font-size:10px;">Boost Expired</span>'
+              : (Number(s.requested_boost_days || 0) > 0
+                ? `<span class="badge badge-pending" style="margin-left:6px;font-size:10px;">Boost Req: ${esc(s.requested_boost_days)}d</span>`
+                : ''))
+          }
                         </div>
                         <div style="font-size:11.5px;color:var(--muted);">${esc(s.location || '')}</div>
                       </div>
@@ -656,8 +653,8 @@ function renderServicesTable(list) {
                   </td>
                 </tr>
               `;
-            })
-            .join('')}
+      })
+      .join('')}
         </tbody>
       </table>
     </div>
@@ -684,11 +681,11 @@ function renderServicesTab() {
       <div class="toolbar">
         <div class="tabs">
           ${['all', 'Pending', 'Approved', 'Rejected']
-            .map(
-              (f) =>
-                `<button class="tab-btn ${state.serviceFilter === f ? 'active' : ''}" data-service-filter="${f}">${f === 'all' ? 'All' : f}</button>`
-            )
-            .join('')}
+      .map(
+        (f) =>
+          `<button class="tab-btn ${state.serviceFilter === f ? 'active' : ''}" data-service-filter="${f}">${f === 'all' ? 'All' : f}</button>`
+      )
+      .join('')}
         </div>
         <div style="display:flex;gap:8px;align-items:center;">
           <input class="input" id="search-input" style="max-width:240px;" placeholder="Search services..." value="${esc(state.search)}" />
@@ -721,16 +718,16 @@ function renderUsersTab() {
       <div class="toolbar">
         <div class="tabs">
           ${[
-            ['all', 'All'],
-            ['customer', 'Customers'],
-            ['provider', 'Service Providers'],
-            ['admin', 'Admins'],
-          ]
-            .map(
-              ([val, label]) =>
-                `<button class="tab-btn ${state.userRoleFilter === val ? 'active' : ''}" data-user-filter="${val}">${label}</button>`
-            )
-            .join('')}
+      ['all', 'All'],
+      ['customer', 'Customers'],
+      ['provider', 'Service Providers'],
+      ['admin', 'Admins'],
+    ]
+      .map(
+        ([val, label]) =>
+          `<button class="tab-btn ${state.userRoleFilter === val ? 'active' : ''}" data-user-filter="${val}">${label}</button>`
+      )
+      .join('')}
         </div>
         <input class="input" id="search-input" style="max-width:260px;" placeholder="Search users..." value="${esc(state.search)}" />
       </div>
@@ -749,8 +746,8 @@ function renderUsersTab() {
           </thead>
           <tbody>
             ${filtered
-              .map(
-                (u) => `
+      .map(
+        (u) => `
               <tr>
                 <td style="font-weight:600;">${esc(u.name || '-')}</td>
                 <td>${esc(u.email || '-')}</td>
@@ -758,17 +755,17 @@ function renderUsersTab() {
                 <td><span class="badge badge-neutral">${esc(u.role || '-')}</span></td>
                 <td>
                   ${u.isSuspended
-                    ? '<span class="badge badge-rejected">Suspended</span>'
-                    : (u.isOnline ? '<span class="badge badge-approved">Online</span>' : '<span class="badge badge-neutral">Offline</span>')}
+            ? '<span class="badge badge-rejected">Suspended</span>'
+            : (u.isOnline ? '<span class="badge badge-approved">Online</span>' : '<span class="badge badge-neutral">Offline</span>')}
                 </td>
                 <td>
                   <select class="input" style="width:150px;padding:6px 8px;" data-user-role="${esc(u.id)}" ${u.id === state.user.uid ? 'disabled' : ''}>
                     ${['Customer', 'ServiceProvider', 'Admin']
-                      .map(
-                        (r) =>
-                          `<option value="${r}" ${String(u.role || '').toLowerCase() === r.toLowerCase() || (r === 'ServiceProvider' && String(u.role || '').toLowerCase() === 'service provider') ? 'selected' : ''}>${r}</option>`
-                      )
-                      .join('')}
+            .map(
+              (r) =>
+                `<option value="${r}" ${String(u.role || '').toLowerCase() === r.toLowerCase() || (r === 'ServiceProvider' && String(u.role || '').toLowerCase() === 'service provider') ? 'selected' : ''}>${r}</option>`
+            )
+            .join('')}
                   </select>
                 </td>
                 <td>
@@ -778,8 +775,8 @@ function renderUsersTab() {
                 </td>
               </tr>
             `
-              )
-              .join('')}
+      )
+      .join('')}
           </tbody>
         </table>
       </div>
@@ -810,11 +807,11 @@ function renderBookingsTab() {
       <div class="toolbar">
         <div class="tabs">
           ${['all', 'Pending', 'Confirmed', 'Active', 'Completed', 'Cancelled', 'Refunded']
-            .map(
-              (f) =>
-                `<button class="tab-btn ${state.bookingFilter === f ? 'active' : ''}" data-booking-filter="${f}">${f === 'all' ? `All (${state.bookings.length})` : f}</button>`
-            )
-            .join('')}
+      .map(
+        (f) =>
+          `<button class="tab-btn ${state.bookingFilter === f ? 'active' : ''}" data-booking-filter="${f}">${f === 'all' ? `All (${state.bookings.length})` : f}</button>`
+      )
+      .join('')}
         </div>
         <div style="display:flex;gap:8px;align-items:center;">
           <input class="input" id="search-input" style="max-width:220px;" placeholder="Search bookings..." value="${esc(state.search)}" />
@@ -836,8 +833,8 @@ function renderBookingsTab() {
           </thead>
           <tbody>
             ${filtered
-              .map(
-                (b) => `
+      .map(
+        (b) => `
               <tr>
                 <td>
                   <div style="font-weight:600;">${esc(b.title || '-')}</div>
@@ -851,17 +848,17 @@ function renderBookingsTab() {
                 <td>
                   <select class="input" style="width:140px;padding:6px 8px;" data-booking-status="${esc(b.id)}">
                     ${['Pending', 'Confirmed', 'Active', 'Completed', 'Cancelled', 'Refunded']
-                      .map(
-                        (st) =>
-                          `<option value="${st}" ${(b.bookingStatus || 'Pending') === st ? 'selected' : ''}>${st}</option>`
-                      )
-                      .join('')}
+            .map(
+              (st) =>
+                `<option value="${st}" ${(b.bookingStatus || 'Pending') === st ? 'selected' : ''}>${st}</option>`
+            )
+            .join('')}
                   </select>
                 </td>
               </tr>
             `
-              )
-              .join('')}
+      )
+      .join('')}
           </tbody>
         </table>
       </div>
@@ -889,11 +886,11 @@ function renderTransactionsTab() {
       <div class="toolbar">
         <div class="tabs">
           ${['all', 'Completed', 'Pending', 'Refunded']
-            .map(
-              (f) =>
-                `<button class="tab-btn ${state.txFilter === f ? 'active' : ''}" data-tx-filter="${f}">${f === 'all' ? `All (${state.transactions.length})` : f}</button>`
-            )
-            .join('')}
+      .map(
+        (f) =>
+          `<button class="tab-btn ${state.txFilter === f ? 'active' : ''}" data-tx-filter="${f}">${f === 'all' ? `All (${state.transactions.length})` : f}</button>`
+      )
+      .join('')}
         </div>
         <div style="display:flex;gap:8px;align-items:center;">
           <input class="input" id="search-input" style="max-width:220px;" placeholder="Search transactions..." value="${esc(state.search)}" />
@@ -915,16 +912,16 @@ function renderTransactionsTab() {
           </thead>
           <tbody>
             ${filtered
-              .map((t) => {
-                const isBoost = String(t.title || '').toLowerCase().startsWith('ad boost');
-                const gross = Number(t.grossAmount ?? extractNumericPrice(t.amount));
-                const fee = isBoost
-                  ? gross
-                  : Number(t.platformFee ?? (gross * 0.1).toFixed(2));
-                const net = isBoost
-                  ? 0
-                  : Number(t.providerEarning ?? (gross - fee).toFixed(2));
-                return `
+      .map((t) => {
+        const isBoost = String(t.title || '').toLowerCase().startsWith('ad boost');
+        const gross = Number(t.grossAmount ?? extractNumericPrice(t.amount));
+        const fee = isBoost
+          ? gross
+          : Number(t.platformFee ?? (gross * 0.1).toFixed(2));
+        const net = isBoost
+          ? 0
+          : Number(t.providerEarning ?? (gross - fee).toFixed(2));
+        return `
               <tr>
                 <td style="font-weight:600;">
                   ${esc(t.title || '-')}
@@ -938,8 +935,8 @@ function renderTransactionsTab() {
                 <td>${esc(formatDate(t.timestamp))}</td>
               </tr>
             `;
-              })
-              .join('')}
+      })
+      .join('')}
           </tbody>
         </table>
       </div>
@@ -1012,10 +1009,9 @@ function renderWalletTab() {
       <div class="toolbar">
         <h3>10% Commission Ledger (${state.commissions.length})</h3>
       </div>
-      ${
-        state.commissions.length === 0
-          ? '<p style="color:var(--muted);font-size:13px;">No booking commission entries recorded yet. Every new Customer booking payment automatically adds 10% here.</p>'
-          : `
+      ${state.commissions.length === 0
+      ? '<p style="color:var(--muted);font-size:13px;">No booking commission entries recorded yet. Every new Customer booking payment automatically adds 10% here.</p>'
+      : `
       <div class="table-wrap">
         <table>
           <thead>
@@ -1032,8 +1028,8 @@ function renderWalletTab() {
           </thead>
           <tbody>
             ${state.commissions
-              .map(
-                (c) => `
+        .map(
+          (c) => `
               <tr>
                 <td style="font-weight:600;">${esc(c.serviceTitle || c.bookingId || '-')}</td>
                 <td>${esc(getUserName(c.customerId))}</td>
@@ -1045,13 +1041,13 @@ function renderWalletTab() {
                 <td>${esc(formatDate(c.createdAt))}</td>
               </tr>
             `
-              )
-              .join('')}
+        )
+        .join('')}
           </tbody>
         </table>
       </div>
       `
-      }
+    }
     </div>
   `;
 }
@@ -1076,11 +1072,11 @@ function renderFeedbacksTab() {
       <div class="toolbar">
         <div class="tabs">
           ${['all', 'Pending', 'Reviewed']
-            .map(
-              (f) =>
-                `<button class="tab-btn ${state.feedbackFilter === f ? 'active' : ''}" data-feedback-filter="${f}">${f === 'all' ? `All (${state.feedbacks.length})` : f}</button>`
-            )
-            .join('')}
+      .map(
+        (f) =>
+          `<button class="tab-btn ${state.feedbackFilter === f ? 'active' : ''}" data-feedback-filter="${f}">${f === 'all' ? `All (${state.feedbacks.length})` : f}</button>`
+      )
+      .join('')}
         </div>
         <input class="input" id="search-input" style="max-width:220px;" placeholder="Search feedbacks..." value="${esc(state.search)}" />
       </div>
@@ -1098,9 +1094,9 @@ function renderFeedbacksTab() {
           </thead>
           <tbody>
             ${filtered
-              .map((f) => {
-                const img = getServiceImageSrc(f);
-                return `
+      .map((f) => {
+        const img = getServiceImageSrc(f);
+        return `
                   <tr>
                     <td><span class="badge badge-pending">★ ${esc(f.rating ?? 0)}</span></td>
                     <td>${esc(f.comment || '-')}</td>
@@ -1110,8 +1106,8 @@ function renderFeedbacksTab() {
                     <td><button class="btn btn-danger btn-sm" data-delete-feedback="${esc(f.id)}">Remove</button></td>
                   </tr>
                 `;
-              })
-              .join('')}
+      })
+      .join('')}
           </tbody>
         </table>
       </div>
@@ -1143,18 +1139,17 @@ function renderComplaintsTab() {
       <div class="toolbar">
         <div class="tabs">
           ${['all', 'Open', 'Resolved']
-            .map(
-              (f) =>
-                `<button class="tab-btn ${state.complaintFilter === f ? 'active' : ''}" data-complaint-filter="${f}">${f === 'all' ? `All (${state.complaints.length})` : f}</button>`
-            )
-            .join('')}
+      .map(
+        (f) =>
+          `<button class="tab-btn ${state.complaintFilter === f ? 'active' : ''}" data-complaint-filter="${f}">${f === 'all' ? `All (${state.complaints.length})` : f}</button>`
+      )
+      .join('')}
         </div>
         <input class="input" id="search-input" style="max-width:220px;" placeholder="Search complaints..." value="${esc(state.search)}" />
       </div>
-      ${
-        filtered.length === 0
-          ? '<p style="color:var(--muted);font-size:13px;">No complaints match the current filter.</p>'
-          : `
+      ${filtered.length === 0
+      ? '<p style="color:var(--muted);font-size:13px;">No complaints match the current filter.</p>'
+      : `
       <div class="table-wrap">
         <table>
           <thead>
@@ -1169,8 +1164,8 @@ function renderComplaintsTab() {
           </thead>
           <tbody>
             ${filtered
-              .map(
-                (c) => `
+        .map(
+          (c) => `
               <tr>
                 <td>
                   <div style="font-weight:600;">${esc(c.subject || '-')}</div>
@@ -1185,13 +1180,13 @@ function renderComplaintsTab() {
                 </td>
               </tr>
             `
-              )
-              .join('')}
+        )
+        .join('')}
           </tbody>
         </table>
       </div>
       `
-      }
+    }
     </div>
   `;
 }
@@ -1208,16 +1203,15 @@ function renderChatsTab() {
   return `
     <div class="chat-shell">
       <div class="chat-list">
-        ${
-          state.chats.length === 0
-            ? '<p style="padding:16px;color:var(--muted);font-size:13px;">No support messages yet.</p>'
-            : state.chats
-                .map((c) => {
-                  const otherId = (c.users || []).find((u) => u !== state.user.uid) || '';
-                  const otherInfo = c.userInfo?.[otherId];
-                  const name = otherInfo?.name || getUserName(otherId);
-                  const unread = c.unreadCount?.[state.user.uid] || 0;
-                  return `
+        ${state.chats.length === 0
+      ? '<p style="padding:16px;color:var(--muted);font-size:13px;">No support messages yet.</p>'
+      : state.chats
+        .map((c) => {
+          const otherId = (c.users || []).find((u) => u !== state.user.uid) || '';
+          const otherInfo = c.userInfo?.[otherId];
+          const name = otherInfo?.name || getUserName(otherId);
+          const unread = c.unreadCount?.[state.user.uid] || 0;
+          return `
                     <button class="chat-item ${c.id === state.activeChatId ? 'active' : ''}" data-open-chat="${esc(c.id)}">
                       <div style="display:flex;justify-content:space-between;align-items:center;">
                         <strong style="font-size:13px;">${esc(name)}</strong>
@@ -1229,36 +1223,35 @@ function renderChatsTab() {
                       </div>
                     </button>
                   `;
-                })
-                .join('')
-        }
+        })
+        .join('')
+    }
       </div>
       <div class="chat-box">
-        ${
-          !activeChat
-            ? '<div style="margin:auto;color:var(--muted);font-size:13px;">Select a conversation to reply</div>'
-            : `
+        ${!activeChat
+      ? '<div style="margin:auto;color:var(--muted);font-size:13px;">Select a conversation to reply</div>'
+      : `
           <div class="chat-header">
             <span>Chat with ${esc(activeName)}</span>
             ${activeChat.serviceTitle ? `<span class="badge badge-neutral">${esc(activeChat.serviceTitle)}</span>` : ''}
           </div>
           <div class="chat-messages" id="chat-messages">
             ${state.messages
-              .map(
-                (m) => `
+        .map(
+          (m) => `
               <div class="msg ${m.senderId === state.user.uid ? 'mine' : 'theirs'}">
                 ${esc(m.text)}
               </div>
             `
-              )
-              .join('')}
+        )
+        .join('')}
           </div>
           <form class="chat-form" id="chat-form">
             <input class="input" id="chat-input" type="text" placeholder="Type reply..." autocomplete="off" required />
             <button class="btn btn-primary" type="submit">Send</button>
           </form>
         `
-        }
+    }
       </div>
     </div>
   `;
@@ -1288,11 +1281,10 @@ function renderModalsAndToasts() {
               <div class="detail-label">Available Days</div><div>${esc(s.available_days || '-')}</div>
               <div class="detail-label">Requested Boost</div><div>${Number(s.requested_boost_days || 0) > 0 ? `${esc(s.requested_boost_days)} Days (unlocks after approval)` : 'None'}</div>
               <div class="detail-label">Account No.</div><div>${esc(s.account_number || '-')}</div>
-              ${
-                s.rejection_reason
-                  ? `<div class="detail-label">Rejection Reason</div><div style="color:var(--danger);font-weight:500;">${esc(s.rejection_reason)}</div>`
-                  : ''
-              }
+              ${s.rejection_reason
+          ? `<div class="detail-label">Rejection Reason</div><div style="color:var(--danger);font-weight:500;">${esc(s.rejection_reason)}</div>`
+          : ''
+        }
             </div>
             <div style="font-size:13px;color:var(--muted);margin-bottom:16px;">
               <strong>Description:</strong><br/>${esc(s.description || 'No description provided.')}
@@ -1320,11 +1312,10 @@ function renderModalsAndToasts() {
             <textarea class="input" id="complaint-response-input" rows="3" placeholder="Write official Admin response...">${esc(c.admin_response || '')}</textarea>
             <div class="actions-row" style="justify-content:flex-end;margin-top:14px;">
               <button class="btn btn-outline btn-sm" id="close-modal-2">Cancel</button>
-              ${
-                c.booking_id
-                  ? '<button class="btn btn-danger btn-sm" id="confirm-refund-complaint-btn">Resolve & Refund</button>'
-                  : ''
-              }
+              ${c.booking_id
+          ? '<button class="btn btn-danger btn-sm" id="confirm-refund-complaint-btn">Resolve & Refund</button>'
+          : ''
+        }
               <button class="btn btn-success btn-sm" id="confirm-resolve-complaint-btn">Mark Resolved</button>
             </div>
           </div>
@@ -1374,8 +1365,8 @@ function renderModalsAndToasts() {
 
   const toastHtml = state.toasts.length
     ? `<div class="toast-wrap">${state.toasts
-        .map((t) => `<div class="toast ${esc(t.type)}">${esc(t.message)}</div>`)
-        .join('')}</div>`
+      .map((t) => `<div class="toast ${esc(t.type)}">${esc(t.message)}</div>`)
+      .join('')}</div>`
     : '';
 
   return modalHtml + toastHtml;
@@ -1439,15 +1430,15 @@ function renderDashboard() {
         </div>
         <div class="nav-list">
           ${navItems
-            .map(
-              ([id, label, badge]) => `
+      .map(
+        ([id, label, badge]) => `
             <button class="nav-item ${state.tab === id ? 'active' : ''}" data-tab="${id}">
               <span>${label}</span>
               ${badge !== '' ? `<span class="pill">${badge}</span>` : ''}
             </button>
           `
-            )
-            .join('')}
+      )
+      .join('')}
         </div>
         <button class="btn btn-sidebar-logout w-full" id="logout-btn">Logout</button>
       </aside>
@@ -1734,7 +1725,7 @@ function renderDashboard() {
           doc(db, 'public_profiles', uid),
           { uid, role: nextRole },
           { merge: true }
-        ).catch(() => {});
+        ).catch(() => { });
         await sendAdminNotification(
           uid,
           'Account Role Updated',
@@ -1825,7 +1816,7 @@ onAuthStateChanged(auth, async (user) => {
           lastSeen: serverTimestamp(),
         },
         { merge: true }
-      ).catch(() => {});
+      ).catch(() => { });
       if (!initialSubscribed) {
         initialSubscribed = true;
         subscribeAll();
