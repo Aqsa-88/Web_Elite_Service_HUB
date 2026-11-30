@@ -1,8 +1,10 @@
 :root {
   --teal: #00675b;
   --teal-dark: #1b5e57;
+  --teal-deep: #0f4c45;
   --teal-light: #caeeef;
-  --bg: #f5f7f8;
+  --teal-surface: #eaf7f7;
+  --bg: #f7fafa;
   --card: #ffffff;
   --text: #1e293b;
   --muted: #64748b;
@@ -10,6 +12,28 @@
   --success: #16a34a;
   --warning: #d97706;
   --danger: #dc2626;
+}
+
+@keyframes fadeSlideUp {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes modalPop {
+  from {
+    opacity: 0;
+    transform: scale(0.93);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
 }
 
 * {
@@ -88,18 +112,19 @@ select {
 
 .input {
   width: 100%;
-  padding: 10px 14px;
-  border-radius: 12px;
+  padding: 10px 16px;
+  border-radius: 16px;
   border: 1px solid var(--border);
-  background: #f8fafc;
+  background: var(--bg);
   font-size: 13.5px;
   outline: none;
-  transition: border-color 0.2s, background 0.2s;
+  transition: border-color 0.2s, background 0.2s, box-shadow 0.2s;
 }
 
 .input:focus {
   border-color: var(--teal);
   background: #fff;
+  box-shadow: 0 0 0 3px rgba(0, 103, 91, 0.12);
 }
 
 .btn {
@@ -107,27 +132,31 @@ select {
   align-items: center;
   justify-content: center;
   gap: 6px;
-  height: 40px;
-  padding: 0 16px;
-  border-radius: 11px;
+  height: 42px;
+  padding: 0 18px;
+  border-radius: 30px;
   border: none;
   font-size: 13.5px;
   font-weight: 600;
   cursor: pointer;
-  transition: opacity 0.15s, transform 0.1s;
+  transition: opacity 0.15s, transform 0.14s, box-shadow 0.18s;
 }
 
 .btn:hover {
-  opacity: 0.92;
+  opacity: 0.94;
+  transform: translateY(-1px);
+  box-shadow: 0 4px 12px rgba(0, 103, 91, 0.18);
 }
 
 .btn:active {
-  transform: scale(0.98);
+  transform: scale(0.97);
 }
 
 .btn:disabled {
   opacity: 0.6;
   cursor: not-allowed;
+  transform: none;
+  box-shadow: none;
 }
 
 .btn-primary {
@@ -136,10 +165,10 @@ select {
 }
 
 .btn-sm {
-  height: 32px;
-  padding: 0 12px;
+  height: 34px;
+  padding: 0 14px;
   font-size: 12px;
-  border-radius: 8px;
+  border-radius: 30px;
 }
 
 .btn-success {
@@ -193,13 +222,26 @@ select {
 }
 
 .sidebar {
-  width: 240px;
-  background: var(--teal-dark);
+  width: 248px;
+  background: linear-gradient(180deg, var(--teal) 0%, var(--teal-deep) 100%);
   color: #fff;
   padding: 20px 14px;
   display: flex;
   flex-direction: column;
   flex-shrink: 0;
+}
+
+.btn-sidebar-logout {
+  margin-top: 16px;
+  background: rgba(255, 255, 255, 0.14);
+  color: #fff;
+  border: 1px solid rgba(255, 255, 255, 0.28);
+  border-radius: 30px;
+}
+
+.btn-sidebar-logout:hover {
+  background: rgba(255, 255, 255, 0.24);
+  box-shadow: none;
 }
 
 .sidebar-brand {
@@ -302,8 +344,31 @@ select {
 .stat-card {
   background: #fff;
   border: 1px solid var(--border);
-  border-radius: 14px;
-  padding: 16px;
+  border-radius: 18px;
+  padding: 18px;
+  transition: transform 0.18s ease, box-shadow 0.18s ease, border-color 0.18s ease;
+  animation: fadeSlideUp 0.28s ease-out both;
+}
+
+.stat-card:hover {
+  transform: translateY(-2px);
+  border-color: rgba(0, 103, 91, 0.35);
+  box-shadow: 0 10px 24px rgba(0, 103, 91, 0.08);
+}
+
+.wallet-hero {
+  background: linear-gradient(135deg, var(--teal) 0%, var(--teal-deep) 100%);
+  color: #fff;
+  border-radius: 20px;
+  padding: 22px 24px;
+  margin-bottom: 20px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  box-shadow: 0 12px 28px rgba(0, 103, 91, 0.2);
+  animation: fadeSlideUp 0.28s ease-out both;
 }
 
 .stat-label {
@@ -315,15 +380,17 @@ select {
 .stat-value {
   font-size: 24px;
   font-weight: 700;
-  color: var(--teal-dark);
+  color: var(--teal);
 }
 
 .panel {
   background: #fff;
   border: 1px solid var(--border);
-  border-radius: 14px;
-  padding: 18px;
+  border-radius: 18px;
+  padding: 20px;
   margin-bottom: 18px;
+  box-shadow: 0 4px 16px rgba(15, 23, 42, 0.03);
+  animation: fadeSlideUp 0.28s ease-out both;
 }
 
 .toolbar {
@@ -342,14 +409,15 @@ select {
 }
 
 .tab-btn {
-  height: 32px;
-  padding: 0 12px;
-  border-radius: 8px;
+  height: 34px;
+  padding: 0 14px;
+  border-radius: 30px;
   border: 1px solid var(--border);
   background: #fff;
   font-size: 12px;
-  font-weight: 500;
+  font-weight: 600;
   cursor: pointer;
+  transition: background 0.15s, border-color 0.15s;
 }
 
 .tab-btn.active {
@@ -529,9 +597,10 @@ th {
   max-height: 90vh;
   overflow-y: auto;
   background: #fff;
-  border-radius: 16px;
-  padding: 22px;
-  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.25);
+  border-radius: 22px;
+  padding: 24px;
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.25);
+  animation: modalPop 0.22s ease-out both;
 }
 
 .modal-header {

@@ -20,7 +20,16 @@ import {
   increment,
 } from 'firebase/firestore';
 import { auth, db } from './firebase.js';
-import { esc, formatDate, getServiceImageSrc, buildCsvText, buildSlotDocId, isBoostActive } from './utils.js';
+import {
+  esc,
+  formatDate,
+  getServiceImageSrc,
+  buildCsvText,
+  buildSlotDocId,
+  computeAdminWalletMetrics,
+  extractNumericPrice,
+  isBoostActive,
+} from './utils.js';
 
 const root = document.getElementById('app');
 
@@ -31,7 +40,7 @@ const state = {
   authError: '',
   authSuccess: '',
   authBusy: false,
-  tab: 'overview', // overview | services | users | bookings | transactions | feedbacks | complaints | chats
+  tab: 'overview', // overview | wallet | services | users | bookings | transactions | feedbacks | complaints | chats
   serviceFilter: 'all', // all | Pending | Approved | Rejected
   userRoleFilter: 'all',
   bookingFilter: 'all',
@@ -43,6 +52,8 @@ const state = {
   users: [],
   bookings: [],
   transactions: [],
+  commissions: [],
+  wallet: null,
   feedbacks: [],
   complaints: [],
   chats: [],
@@ -139,7 +150,31 @@ function subscribeAll() {
     render();
   });
 
-  state.unsubscribers.push(u1, u2, u3, u4, u5, u6, u7);
+  const u8 = onSnapshot(collection(db, 'admin_commissions'), (snap) => {
+    state.commissions = snap.docs
+      .map((d) => ({ id: d.id, ...d.data() }))
+      .sort((a, b) => (b.createdAt?.seconds || 0) - (a.createdAt?.seconds || 0));
+    render();
+  });
+
+  const u9 = onSnapshot(doc(db, 'platform_wallet', 'default'), async (snap) => {
+    if (!snap.exists()) {
+      const defaults = {
+        accountTitle: 'Elite Services Hub Admin Account',
+        bankName: 'Platform Default Wallet',
+        accountNumber: 'ELITE-ADMIN-001',
+        commissionRate: 0.1,
+        updatedAt: serverTimestamp(),
+      };
+      await setDoc(doc(db, 'platform_wallet', 'default'), defaults, { merge: true }).catch(() => {});
+      state.wallet = defaults;
+    } else {
+      state.wallet = snap.data();
+    }
+    render();
+  });
+
+  state.unsubscribers.push(u1, u2, u3, u4, u5, u6, u7, u8, u9);
 }
 
 function openChat(chatId) {
@@ -201,10 +236,15 @@ async function updateServiceStatus(serviceId, approvedStatus, isActive, rejectio
         approvedStatus === 'Rejected' && payload.rejection_reason
           ? ` Reason: ${payload.rejection_reason}`
           : '';
+      const reqBoost = Number.parseInt(target?.requested_boost_days ?? 0, 10) || 0;
+      const boostSuffix =
+        approvedStatus === 'Approved' && reqBoost > 0
+          ? ` You can now activate your requested ${reqBoost}-Day Ad Boost from My Listings.`
+          : '';
       await sendAdminNotification(
         providerId,
         `Service ${approvedStatus}`,
-        `Your service "${target.title || 'Service'}" has been ${approvedStatus.toLowerCase()} by Admin.${reasonSuffix}`,
+        `Your service "${target.title || 'Service'}" has been ${approvedStatus.toLowerCase()} by Admin.${reasonSuffix}${boostSuffix}`,
         'service_status',
         { serviceId }
       );
@@ -308,6 +348,9 @@ async function resolveComplaint(complaintId, status, responseText, issueRefund =
           timestamp: serverTimestamp(),
         });
       }
+      await updateDoc(doc(db, 'admin_commissions', c.booking_id), {
+        status: 'Refunded',
+      }).catch(() => {});
       refundRecorded = true;
     }
 
@@ -488,8 +531,22 @@ function renderOverview() {
   const providers = state.users.filter((u) =>
     String(u.role || '').toLowerCase().includes('provider')
   );
+  const walletMetrics = computeAdminWalletMetrics(state.transactions, state.commissions);
 
   return `
+    <div class="wallet-hero">
+      <div>
+        <div style="font-size:12px;opacity:0.86;font-weight:500;">Admin Default Account • 10% Commission + Ad Boosts</div>
+        <div style="font-size:30px;font-weight:700;letter-spacing:-0.4px;margin:2px 0;">PKR ${esc(walletMetrics.netWalletBalance.toLocaleString())}</div>
+        <div style="font-size:12.5px;opacity:0.9;">
+          10% Commissions: PKR ${esc(walletMetrics.commissionEarned.toLocaleString())} • Ad Boosts: PKR ${esc(walletMetrics.boostRevenue.toLocaleString())}
+        </div>
+      </div>
+      <div style="display:flex;gap:10px;align-items:center;">
+        <button class="btn" style="background:#fff;color:var(--teal);" data-goto-tab="wallet">Manage Admin Wallet</button>
+      </div>
+    </div>
+
     <div class="stats-grid">
       <div class="stat-card">
         <div class="stat-label">Total Services</div>
@@ -567,7 +624,15 @@ function renderServicesTable(list) {
                       <div>
                         <div style="font-weight:600;">
                           ${esc(s.title || 'Untitled')}
-                          ${isBoostActive(s) ? '<span class="badge badge-approved" style="margin-left:6px;font-size:10px;">Featured</span>' : (s.is_featured ? '<span class="badge badge-neutral" style="margin-left:6px;font-size:10px;">Boost Expired</span>' : '')}
+                          ${
+                            isBoostActive(s)
+                              ? '<span class="badge badge-approved" style="margin-left:6px;font-size:10px;">Featured</span>'
+                              : (s.is_featured
+                                  ? '<span class="badge badge-neutral" style="margin-left:6px;font-size:10px;">Boost Expired</span>'
+                                  : (Number(s.requested_boost_days || 0) > 0
+                                      ? `<span class="badge badge-pending" style="margin-left:6px;font-size:10px;">Boost Req: ${esc(s.requested_boost_days)}d</span>`
+                                      : ''))
+                          }
                         </div>
                         <div style="font-size:11.5px;color:var(--muted);">${esc(s.location || '')}</div>
                       </div>
@@ -841,21 +906,140 @@ function renderTransactionsTab() {
             <tr>
               <th>Title</th>
               <th>User</th>
-              <th>Amount</th>
+              <th>Gross</th>
+              <th>Admin 10%</th>
+              <th>Provider Net (90%)</th>
               <th>Status</th>
               <th>Date</th>
             </tr>
           </thead>
           <tbody>
             ${filtered
-              .map(
-                (t) => `
+              .map((t) => {
+                const isBoost = String(t.title || '').toLowerCase().startsWith('ad boost');
+                const gross = Number(t.grossAmount ?? extractNumericPrice(t.amount));
+                const fee = isBoost
+                  ? gross
+                  : Number(t.platformFee ?? (gross * 0.1).toFixed(2));
+                const net = isBoost
+                  ? 0
+                  : Number(t.providerEarning ?? (gross - fee).toFixed(2));
+                return `
               <tr>
                 <td style="font-weight:600;">${esc(t.title || '-')}</td>
                 <td>${esc(getUserName(t.userId))}</td>
                 <td>PKR ${esc(t.amount || '0')}</td>
+                <td><span class="badge badge-approved">PKR ${esc(fee.toFixed(0))}${isBoost ? ' (Ad)' : ''}</span></td>
+                <td>${isBoost ? '-' : `PKR ${esc(net.toFixed(0))}`}</td>
                 <td>${statusBadge(t.status || 'Completed')}</td>
                 <td>${esc(formatDate(t.timestamp))}</td>
+              </tr>
+            `;
+              })
+              .join('')}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  `;
+}
+
+function renderWalletTab() {
+  const walletMetrics = computeAdminWalletMetrics(state.transactions, state.commissions);
+  const w = state.wallet || {
+    accountTitle: 'Elite Services Hub Admin Account',
+    bankName: 'Platform Default Wallet',
+    accountNumber: 'ELITE-ADMIN-001',
+    commissionRate: 0.1,
+  };
+
+  return `
+    <div class="wallet-hero">
+      <div>
+        <div style="font-size:12px;opacity:0.86;font-weight:500;">${esc(w.accountTitle)} • ${esc(w.bankName)} (${esc(w.accountNumber)})</div>
+        <div style="font-size:32px;font-weight:700;margin:4px 0;">PKR ${esc(walletMetrics.netWalletBalance.toLocaleString())}</div>
+        <div style="font-size:12.5px;opacity:0.9;">Auto-credited by default from every booking (10% Commission) & Ad Boost payment</div>
+      </div>
+    </div>
+
+    <div class="stats-grid">
+      <div class="stat-card">
+        <div class="stat-label">10% Booking Commissions</div>
+        <div class="stat-value">PKR ${esc(walletMetrics.commissionEarned.toLocaleString())}</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-label">Ad Boost Revenue (100%)</div>
+        <div class="stat-value">PKR ${esc(walletMetrics.boostRevenue.toLocaleString())}</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-label">Gross Booking Volume</div>
+        <div class="stat-value">PKR ${esc(walletMetrics.grossBookingVolume.toLocaleString())}</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-label">Refunded / Adjusted</div>
+        <div class="stat-value" style="color:var(--danger);">PKR ${esc(walletMetrics.refundedTotal.toLocaleString())}</div>
+      </div>
+    </div>
+
+    <div class="panel">
+      <div class="toolbar">
+        <h3>Admin Default Account Settings</h3>
+        <span class="badge badge-approved">Fixed Rate: 10%</span>
+      </div>
+      <form id="wallet-form" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px;align-items:end;">
+        <div class="field" style="margin:0;">
+          <label>Account Title</label>
+          <input class="input" id="wallet-title" value="${esc(w.accountTitle || '')}" required />
+        </div>
+        <div class="field" style="margin:0;">
+          <label>Bank / Wallet Provider</label>
+          <input class="input" id="wallet-bank" value="${esc(w.bankName || '')}" required />
+        </div>
+        <div class="field" style="margin:0;">
+          <label>Account / IBAN Number</label>
+          <input class="input" id="wallet-number" value="${esc(w.accountNumber || '')}" required />
+        </div>
+        <div>
+          <button class="btn btn-primary w-full" type="submit">Save Default Account</button>
+        </div>
+      </form>
+    </div>
+
+    <div class="panel">
+      <div class="toolbar">
+        <h3>10% Commission Ledger (${state.commissions.length})</h3>
+      </div>
+      ${
+        state.commissions.length === 0
+          ? '<p style="color:var(--muted);font-size:13px;">No booking commission entries recorded yet. Every new Customer booking payment automatically adds 10% here.</p>'
+          : `
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Service / Booking</th>
+              <th>Customer</th>
+              <th>Provider</th>
+              <th>Gross</th>
+              <th>Admin 10%</th>
+              <th>Provider 90%</th>
+              <th>Status</th>
+              <th>Date</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${state.commissions
+              .map(
+                (c) => `
+              <tr>
+                <td style="font-weight:600;">${esc(c.serviceTitle || c.bookingId || '-')}</td>
+                <td>${esc(getUserName(c.customerId))}</td>
+                <td>${esc(getUserName(c.providerId))}</td>
+                <td>PKR ${esc(c.grossAmount || 0)}</td>
+                <td><span class="badge badge-approved">+ PKR ${esc(c.platformFee || 0)}</span></td>
+                <td>PKR ${esc(c.providerEarning || 0)}</td>
+                <td>${statusBadge(c.status || 'Credited')}</td>
+                <td>${esc(formatDate(c.createdAt))}</td>
               </tr>
             `
               )
@@ -863,6 +1047,8 @@ function renderTransactionsTab() {
           </tbody>
         </table>
       </div>
+      `
+      }
     </div>
   `;
 }
@@ -1034,6 +1220,7 @@ function renderChatsTab() {
                         <strong style="font-size:13px;">${esc(name)}</strong>
                         ${unread > 0 ? `<span class="badge badge-pending">${unread}</span>` : ''}
                       </div>
+                      ${c.serviceTitle ? `<div style="margin:3px 0;"><span class="badge badge-neutral" style="font-size:10px;">Service: ${esc(c.serviceTitle)}</span></div>` : ''}
                       <div style="font-size:12px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">
                         ${esc(c.lastMessage || 'No messages yet')}
                       </div>
@@ -1096,6 +1283,7 @@ function renderModalsAndToasts() {
               <div class="detail-label">Location</div><div>${esc(s.location || '-')}</div>
               <div class="detail-label">Status</div><div>${statusBadge(status)}</div>
               <div class="detail-label">Available Days</div><div>${esc(s.available_days || '-')}</div>
+              <div class="detail-label">Requested Boost</div><div>${Number(s.requested_boost_days || 0) > 0 ? `${esc(s.requested_boost_days)} Days (unlocks after approval)` : 'None'}</div>
               <div class="detail-label">Account No.</div><div>${esc(s.account_number || '-')}</div>
               ${
                 s.rejection_reason
@@ -1204,6 +1392,7 @@ function renderDashboard() {
 
   const navItems = [
     ['overview', 'Overview', ''],
+    ['wallet', 'Admin Wallet', '10%'],
     ['services', 'Services', pendingCount || ''],
     ['users', 'Users', state.users.length || ''],
     ['bookings', 'Bookings', state.bookings.length || ''],
@@ -1215,6 +1404,7 @@ function renderDashboard() {
 
   const titles = {
     overview: 'Admin Overview',
+    wallet: 'Admin Default Wallet & 10% Commissions',
     services: 'Service Approvals & Listings',
     users: 'Users Directory',
     bookings: 'Bookings Management',
@@ -1228,6 +1418,7 @@ function renderDashboard() {
   if (state.loadingData) {
     bodyHtml = '<div class="panel" style="text-align:center;color:var(--muted);">Loading Firebase data...</div>';
   } else if (state.tab === 'overview') bodyHtml = renderOverview();
+  else if (state.tab === 'wallet') bodyHtml = renderWalletTab();
   else if (state.tab === 'services') bodyHtml = renderServicesTab();
   else if (state.tab === 'users') bodyHtml = renderUsersTab();
   else if (state.tab === 'bookings') bodyHtml = renderBookingsTab();
@@ -1255,7 +1446,7 @@ function renderDashboard() {
             )
             .join('')}
         </div>
-        <button class="btn btn-outline w-full" id="logout-btn" style="margin-top:16px;">Logout</button>
+        <button class="btn btn-sidebar-logout w-full" id="logout-btn">Logout</button>
       </aside>
       <div class="main">
         <header class="topbar">
@@ -1480,16 +1671,47 @@ function renderDashboard() {
     exportTxBtn.onclick = () => {
       downloadCsv(
         'transactions.csv',
-        ['ID', 'Title', 'User', 'Amount', 'Status', 'Date'],
-        state.transactions.map((t) => [
-          t.id,
-          t.title || '',
-          getUserName(t.userId),
-          t.amount || '0',
-          t.status || 'Completed',
-          formatDate(t.timestamp),
-        ])
+        ['ID', 'Title', 'User', 'Gross Amount', 'Admin 10% Fee', 'Provider 90% Share', 'Status', 'Date'],
+        state.transactions.map((t) => {
+          const isBoost = String(t.title || '').toLowerCase().startsWith('ad boost');
+          const gross = Number(t.grossAmount ?? extractNumericPrice(t.amount));
+          const fee = isBoost ? gross : Number(t.platformFee ?? (gross * 0.1).toFixed(2));
+          const net = isBoost ? 0 : Number(t.providerEarning ?? (gross - fee).toFixed(2));
+          return [
+            t.id,
+            t.title || '',
+            getUserName(t.userId),
+            t.amount || '0',
+            fee.toFixed(0),
+            isBoost ? '0' : net.toFixed(0),
+            t.status || 'Completed',
+            formatDate(t.timestamp),
+          ];
+        })
       );
+    };
+  }
+
+  const walletForm = document.getElementById('wallet-form');
+  if (walletForm) {
+    walletForm.onsubmit = async (e) => {
+      e.preventDefault();
+      try {
+        await setDoc(
+          doc(db, 'platform_wallet', 'default'),
+          {
+            accountTitle: document.getElementById('wallet-title')?.value.trim() || '',
+            bankName: document.getElementById('wallet-bank')?.value.trim() || '',
+            accountNumber: document.getElementById('wallet-number')?.value.trim() || '',
+            commissionRate: 0.1,
+            updatedAt: serverTimestamp(),
+          },
+          { merge: true }
+        );
+        showToast('Default Admin wallet account saved.');
+      } catch (err) {
+        showToast(err.message || 'Failed to update Admin wallet settings.', 'error');
+      }
     };
   }
 

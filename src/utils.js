@@ -49,6 +49,65 @@ export function buildSlotDocId(serviceId, scheduledDate, scheduledTime) {
   return raw.replace(/[^a-zA-Z0-9_-]/g, '_');
 }
 
+export function extractNumericPrice(raw) {
+  const cleaned = String(raw ?? '').replace(/,/g, '');
+  const match = cleaned.match(/[\d]+(?:\.\d+)?/);
+  return match ? Number.parseFloat(match[0]) || 0 : 0;
+}
+
+export function computeAdminWalletMetrics(transactions = [], commissions = []) {
+  let commissionEarned = 0;
+  let boostRevenue = 0;
+  let refundedTotal = 0;
+  let grossBookingVolume = 0;
+
+  // Prefer verified admin_commissions ledger when present, otherwise fall back to transaction rows
+  const recordedBookingIds = new Set();
+  for (const c of commissions) {
+    if (c?.bookingId) recordedBookingIds.add(c.bookingId);
+    const fee = Number.parseFloat(c?.platformFee ?? 0) || 0;
+    const gross = Number.parseFloat(c?.grossAmount ?? 0) || 0;
+    if (String(c?.status || '').toLowerCase() === 'refunded') {
+      refundedTotal += fee;
+    } else {
+      commissionEarned += fee;
+      grossBookingVolume += gross;
+    }
+  }
+
+  for (const t of transactions) {
+    const title = String(t?.title || '');
+    const status = String(t?.status || 'Completed').toLowerCase();
+    const numeric = extractNumericPrice(t?.amount);
+    if (title.toLowerCase().startsWith('ad boost')) {
+      if (status === 'completed') boostRevenue += numeric;
+      continue;
+    }
+    if (status === 'refunded') {
+      refundedTotal += numeric;
+      continue;
+    }
+    if (status === 'completed' && !recordedBookingIds.has(t?.bookingId)) {
+      const fee =
+        Number.parseFloat(t?.platformFee ?? '') ||
+        Number((numeric * 0.1).toFixed(2));
+      commissionEarned += fee;
+      grossBookingVolume += numeric;
+    }
+  }
+
+  const netWalletBalance = Number(
+    (commissionEarned + boostRevenue).toFixed(2)
+  );
+  return {
+    commissionEarned: Number(commissionEarned.toFixed(2)),
+    boostRevenue: Number(boostRevenue.toFixed(2)),
+    refundedTotal: Number(refundedTotal.toFixed(2)),
+    grossBookingVolume: Number(grossBookingVolume.toFixed(2)),
+    netWalletBalance,
+  };
+}
+
 export function buildCsvText(headers, rows) {
   const sanitizeCell = (v) => {
     const str = String(v ?? '');

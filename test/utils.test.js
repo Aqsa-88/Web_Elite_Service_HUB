@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildCsvText, buildSlotDocId, esc, formatDate, getServiceImageSrc, isBoostActive } from '../src/utils.js';
+import { buildCsvText, buildSlotDocId, computeAdminWalletMetrics, esc, formatDate, getServiceImageSrc, isBoostActive } from '../src/utils.js';
 
 test('esc escapes HTML special characters safely', () => {
   assert.equal(esc('<script>"hi"&\'x\'</script>'), '&lt;script&gt;&quot;hi&quot;&amp;&#39;x&#39;&lt;/script&gt;');
@@ -40,4 +40,21 @@ test('buildSlotDocId normalizes service slot key cleanly', () => {
     buildSlotDocId('svc 1', '15 Jun 2026', '10:00 AM'),
     'svc_1_15_Jun_2026_10_00_AM'
   );
+});
+
+test('computeAdminWalletMetrics calculates 10% commissions and Ad Boost totals accurately', () => {
+  const commissions = [
+    { bookingId: 'b1', grossAmount: 5000, platformFee: 500, status: 'Credited' },
+    { bookingId: 'b2', grossAmount: 2000, platformFee: 200, status: 'Refunded' },
+  ];
+  const transactions = [
+    { bookingId: 'b1', title: 'AC Service (Debit Card)', amount: '5000', platformFee: 500, status: 'Completed' },
+    { bookingId: 'b3', title: 'Legacy Cleaning (JazzCash)', amount: '3000 / Per Service', status: 'Completed' },
+    { title: 'Ad Boost (7 Days - Card): Car Rental', amount: '500', status: 'Completed' },
+  ];
+  const res = computeAdminWalletMetrics(transactions, commissions);
+  assert.equal(res.commissionEarned, 800);
+  assert.equal(res.boostRevenue, 500);
+  assert.equal(res.refundedTotal, 200);
+  assert.equal(res.netWalletBalance, 1300);
 });
