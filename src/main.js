@@ -926,7 +926,10 @@ function renderTransactionsTab() {
                   : Number(t.providerEarning ?? (gross - fee).toFixed(2));
                 return `
               <tr>
-                <td style="font-weight:600;">${esc(t.title || '-')}</td>
+                <td style="font-weight:600;">
+                  ${esc(t.title || '-')}
+                  ${t.transactionRef ? `<div style="font-size:11px;color:#16a34a;font-weight:600;margin-top:2px;">Ref: ${esc(t.transactionRef)}</div>` : ''}
+                </td>
                 <td>${esc(getUserName(t.userId))}</td>
                 <td>PKR ${esc(t.amount || '0')}</td>
                 <td><span class="badge badge-approved">PKR ${esc(fee.toFixed(0))}${isBoost ? ' (Ad)' : ''}</span></td>
