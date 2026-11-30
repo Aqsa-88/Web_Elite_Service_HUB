@@ -34,6 +34,16 @@ export function getServiceImageSrc(s) {
   return '';
 }
 
+export function isBoostActive(s, now = new Date()) {
+  const featured = Boolean(s?.is_featured ?? s?.isFeatured);
+  if (!featured) return false;
+  const rawExp = s?.boost_expires_at ?? s?.boostExpiresAt;
+  if (!rawExp) return true;
+  const expDate = typeof rawExp?.toDate === 'function' ? rawExp.toDate() : new Date(rawExp);
+  if (Number.isNaN(expDate.getTime())) return false;
+  return expDate.getTime() > now.getTime();
+}
+
 export function buildCsvText(headers, rows) {
   const sanitizeCell = (v) => {
     const str = String(v ?? '');

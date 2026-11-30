@@ -19,7 +19,7 @@ import {
   increment,
 } from 'firebase/firestore';
 import { auth, db } from './firebase.js';
-import { esc, formatDate, getServiceImageSrc, buildCsvText } from './utils.js';
+import { esc, formatDate, getServiceImageSrc, buildCsvText, isBoostActive } from './utils.js';
 
 const root = document.getElementById('app');
 
@@ -490,7 +490,10 @@ function renderServicesTable(list) {
                           : `<div class="thumb"></div>`
                       }
                       <div>
-                        <div style="font-weight:600;">${esc(s.title || 'Untitled')}</div>
+                        <div style="font-weight:600;">
+                          ${esc(s.title || 'Untitled')}
+                          ${isBoostActive(s) ? '<span class="badge badge-approved" style="margin-left:6px;font-size:10px;">Featured</span>' : (s.is_featured ? '<span class="badge badge-neutral" style="margin-left:6px;font-size:10px;">Boost Expired</span>' : '')}
+                        </div>
                         <div style="font-size:11.5px;color:var(--muted);">${esc(s.location || '')}</div>
                       </div>
                     </div>
@@ -1229,7 +1232,7 @@ function renderDashboard() {
           s.price || '0',
           s.approved_status || 'Pending',
           s.is_active ? 'Yes' : 'No',
-          s.is_featured ? 'Yes' : 'No',
+          isBoostActive(s) ? 'Yes' : (s.is_featured ? 'Expired' : 'No'),
         ])
       );
     };

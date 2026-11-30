@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildCsvText, esc, formatDate, getServiceImageSrc } from '../src/utils.js';
+import { buildCsvText, esc, formatDate, getServiceImageSrc, isBoostActive } from '../src/utils.js';
 
 test('esc escapes HTML special characters safely', () => {
   assert.equal(esc('<script>"hi"&\'x\'</script>'), '&lt;script&gt;&quot;hi&quot;&amp;&#39;x&#39;&lt;/script&gt;');
@@ -25,4 +25,12 @@ test('getServiceImageSrc supports base64 and https URLs while blocking unsafe pr
 test('buildCsvText quotes cells, escapes quotes, and prevents formula injection', () => {
   const csv = buildCsvText(['Title', 'Price'], [['Heater "Pro"', '1500'], ['=CMD("calc")', '+100']]);
   assert.equal(csv, '"Title","Price"\n"Heater ""Pro""","1500"\n"\'=CMD(""calc"")","\'+100"');
+});
+
+test('isBoostActive detects active, expired, and non-featured services', () => {
+  const now = new Date('2026-06-15T00:00:00Z');
+  assert.equal(isBoostActive({ is_featured: true, boost_expires_at: '2026-06-20T00:00:00Z' }, now), true);
+  assert.equal(isBoostActive({ is_featured: true, boost_expires_at: '2026-06-10T00:00:00Z' }, now), false);
+  assert.equal(isBoostActive({ is_featured: false, boost_expires_at: '2026-06-20T00:00:00Z' }, now), false);
+  assert.equal(isBoostActive({ is_featured: true }, now), true);
 });
