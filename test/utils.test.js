@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildCsvText, esc, formatDate, getServiceImageSrc, isBoostActive } from '../src/utils.js';
+import { buildCsvText, buildSlotDocId, esc, formatDate, getServiceImageSrc, isBoostActive } from '../src/utils.js';
 
 test('esc escapes HTML special characters safely', () => {
   assert.equal(esc('<script>"hi"&\'x\'</script>'), '&lt;script&gt;&quot;hi&quot;&amp;&#39;x&#39;&lt;/script&gt;');
@@ -33,4 +33,11 @@ test('isBoostActive detects active, expired, and non-featured services', () => {
   assert.equal(isBoostActive({ is_featured: true, boost_expires_at: '2026-06-10T00:00:00Z' }, now), false);
   assert.equal(isBoostActive({ is_featured: false, boost_expires_at: '2026-06-20T00:00:00Z' }, now), false);
   assert.equal(isBoostActive({ is_featured: true }, now), true);
+});
+
+test('buildSlotDocId normalizes service slot key cleanly', () => {
+  assert.equal(
+    buildSlotDocId('svc 1', '15 Jun 2026', '10:00 AM'),
+    'svc_1_15_Jun_2026_10_00_AM'
+  );
 });

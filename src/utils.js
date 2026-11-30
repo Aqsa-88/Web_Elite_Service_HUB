@@ -44,6 +44,11 @@ export function isBoostActive(s, now = new Date()) {
   return expDate.getTime() > now.getTime();
 }
 
+export function buildSlotDocId(serviceId, scheduledDate, scheduledTime) {
+  const raw = `${serviceId || ''}_${scheduledDate || ''}_${scheduledTime || ''}`;
+  return raw.replace(/[^a-zA-Z0-9_-]/g, '_');
+}
+
 export function buildCsvText(headers, rows) {
   const sanitizeCell = (v) => {
     const str = String(v ?? '');

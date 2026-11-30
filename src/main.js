@@ -7,6 +7,7 @@ import {
   collection,
   doc,
   getDoc,
+  getDocs,
   setDoc,
   updateDoc,
   deleteDoc,
@@ -19,7 +20,7 @@ import {
   increment,
 } from 'firebase/firestore';
 import { auth, db } from './firebase.js';
-import { esc, formatDate, getServiceImageSrc, buildCsvText, isBoostActive } from './utils.js';
+import { esc, formatDate, getServiceImageSrc, buildCsvText, buildSlotDocId, isBoostActive } from './utils.js';
 
 const root = document.getElementById('app');
 
@@ -33,6 +34,10 @@ const state = {
   tab: 'overview', // overview | services | users | bookings | transactions | feedbacks | complaints | chats
   serviceFilter: 'all', // all | Pending | Approved | Rejected
   userRoleFilter: 'all',
+  bookingFilter: 'all',
+  txFilter: 'all',
+  feedbackFilter: 'all',
+  complaintFilter: 'all',
   search: '',
   services: [],
   users: [],
@@ -222,11 +227,39 @@ async function removeService(serviceId) {
   }
 }
 
+async function releaseBookingSlotIfAny(booking) {
+  if (!booking?.serviceId || !booking?.scheduledDate || !booking?.scheduledTime) return;
+  const slotId = buildSlotDocId(booking.serviceId, booking.scheduledDate, booking.scheduledTime);
+  await deleteDoc(doc(db, 'booked_slots', slotId)).catch(() => {});
+}
+
 async function updateBookingStatus(bookingId, status) {
   try {
+    const b = state.bookings.find((x) => x.id === bookingId);
     await updateDoc(doc(db, 'bookings', bookingId), {
       bookingStatus: status,
     });
+    if (status === 'Cancelled' || status === 'Refunded') {
+      await releaseBookingSlotIfAny(b);
+    }
+    if (b?.userId) {
+      await sendAdminNotification(
+        b.userId,
+        `Booking ${status}`,
+        `Admin updated booking "${b.title || 'Service'}" to ${status}.`,
+        'booking',
+        { bookingId }
+      );
+    }
+    if (b?.providerId) {
+      await sendAdminNotification(
+        b.providerId,
+        `Booking ${status}`,
+        `Admin updated booking "${b.title || 'Service'}" to ${status}.`,
+        'booking',
+        { bookingId }
+      );
+    }
     showToast(`Booking status updated to ${status}.`);
   } catch (err) {
     showToast(err.message || 'Failed to update booking.', 'error');
@@ -253,24 +286,49 @@ async function toggleUserSuspension(userId, nextSuspended) {
   }
 }
 
-async function resolveComplaint(complaintId, status, responseText) {
+async function resolveComplaint(complaintId, status, responseText, issueRefund = false) {
   try {
     const c = state.complaints.find((x) => x.id === complaintId);
+    let refundRecorded = false;
+    if (issueRefund && c?.booking_id) {
+      const b = state.bookings.find((x) => x.id === c.booking_id);
+      await updateDoc(doc(db, 'bookings', c.booking_id), {
+        bookingStatus: 'Refunded',
+      });
+      await releaseBookingSlotIfAny(b);
+      if (b?.userId || c.customer_id) {
+        await addDoc(collection(db, 'transactions'), {
+          userId: b?.userId || c.customer_id,
+          providerId: b?.providerId || c.provider_id || '',
+          bookingId: c.booking_id,
+          title: `Refund Issued: ${b?.title || c.service_title || 'Booking'}`,
+          amount: String(b?.price || '0'),
+          paymentMethod: 'Admin Refund',
+          status: 'Refunded',
+          timestamp: serverTimestamp(),
+        });
+      }
+      refundRecorded = true;
+    }
+
     await updateDoc(doc(db, 'complaints', complaintId), {
       status,
       admin_response: responseText,
     });
     if (c?.customer_id) {
+      const msg = refundRecorded
+        ? `Your complaint was resolved with a booking refund.${responseText ? ` Note: ${responseText}` : ''}`
+        : (responseText ? `Admin response: ${responseText}` : `Your complaint has been marked ${status}.`);
       await sendAdminNotification(
         c.customer_id,
-        `Complaint ${status}`,
-        responseText ? `Admin response: ${responseText}` : `Your complaint has been marked ${status}.`,
+        refundRecorded ? 'Complaint Resolved & Refunded' : `Complaint ${status}`,
+        msg,
         'complaint_status',
-        { complaintId }
+        { complaintId, bookingId: c.booking_id || '' }
       );
     }
     state.selectedComplaintId = null;
-    showToast(`Complaint marked ${status}.`);
+    showToast(refundRecorded ? 'Complaint resolved & booking refunded.' : `Complaint marked ${status}.`);
   } catch (err) {
     showToast(err.message || 'Failed to update complaint.', 'error');
   }
@@ -278,8 +336,25 @@ async function resolveComplaint(complaintId, status, responseText) {
 
 async function removeFeedback(feedbackId) {
   try {
+    const fb = state.feedbacks.find((x) => x.id === feedbackId);
+    const serviceId = fb?.service_id || fb?.serviceId || '';
     await deleteDoc(doc(db, 'feedbacks', feedbackId));
-    showToast('Feedback removed.');
+    if (serviceId) {
+      const snap = await getDocs(
+        query(collection(db, 'feedbacks'), where('service_id', '==', serviceId))
+      );
+      if (snap.empty) {
+        await updateDoc(doc(db, 'Services', serviceId), { rating: 0 }).catch(() => {});
+      } else {
+        const total = snap.docs.reduce((acc, d) => {
+          const val = Number.parseFloat(d.data()?.rating ?? 0);
+          return acc + (Number.isNaN(val) ? 0 : val);
+        }, 0);
+        const avg = Number((total / snap.docs.length).toFixed(1));
+        await updateDoc(doc(db, 'Services', serviceId), { rating: avg }).catch(() => {});
+      }
+    }
+    showToast('Feedback removed and rating recalculated.');
   } catch (err) {
     showToast(err.message || 'Failed to delete feedback.', 'error');
   }
@@ -648,11 +723,38 @@ function renderUsersTab() {
 }
 
 function renderBookingsTab() {
+  const q = state.search.toLowerCase();
+  const filtered = state.bookings.filter((b) => {
+    const st = String(b.bookingStatus || 'Pending');
+    const matchesStatus =
+      state.bookingFilter === 'all' ||
+      st.toLowerCase() === state.bookingFilter.toLowerCase();
+    const customerName = getUserName(b.userId).toLowerCase();
+    const providerName = getUserName(b.providerId).toLowerCase();
+    const matchesSearch =
+      !q ||
+      String(b.title || '').toLowerCase().includes(q) ||
+      String(b.location || '').toLowerCase().includes(q) ||
+      customerName.includes(q) ||
+      providerName.includes(q);
+    return matchesStatus && matchesSearch;
+  });
+
   return `
     <div class="panel">
       <div class="toolbar">
-        <h3>All Bookings (${state.bookings.length})</h3>
-        <button class="btn btn-outline btn-sm" id="export-bookings-csv">Export CSV</button>
+        <div class="tabs">
+          ${['all', 'Pending', 'Confirmed', 'Active', 'Completed', 'Cancelled', 'Refunded']
+            .map(
+              (f) =>
+                `<button class="tab-btn ${state.bookingFilter === f ? 'active' : ''}" data-booking-filter="${f}">${f === 'all' ? `All (${state.bookings.length})` : f}</button>`
+            )
+            .join('')}
+        </div>
+        <div style="display:flex;gap:8px;align-items:center;">
+          <input class="input" id="search-input" style="max-width:220px;" placeholder="Search bookings..." value="${esc(state.search)}" />
+          <button class="btn btn-outline btn-sm" id="export-bookings-csv">Export CSV</button>
+        </div>
       </div>
       <div class="table-wrap">
         <table>
@@ -668,7 +770,7 @@ function renderBookingsTab() {
             </tr>
           </thead>
           <tbody>
-            ${state.bookings
+            ${filtered
               .map(
                 (b) => `
               <tr>
@@ -683,7 +785,7 @@ function renderBookingsTab() {
                 <td>${statusBadge(b.bookingStatus || 'Pending')}</td>
                 <td>
                   <select class="input" style="width:140px;padding:6px 8px;" data-booking-status="${esc(b.id)}">
-                    ${['Pending', 'Confirmed', 'Active', 'Completed', 'Cancelled']
+                    ${['Pending', 'Confirmed', 'Active', 'Completed', 'Cancelled', 'Refunded']
                       .map(
                         (st) =>
                           `<option value="${st}" ${(b.bookingStatus || 'Pending') === st ? 'selected' : ''}>${st}</option>`
@@ -703,11 +805,35 @@ function renderBookingsTab() {
 }
 
 function renderTransactionsTab() {
+  const q = state.search.toLowerCase();
+  const filtered = state.transactions.filter((t) => {
+    const st = String(t.status || 'Completed');
+    const matchesStatus =
+      state.txFilter === 'all' ||
+      st.toLowerCase() === state.txFilter.toLowerCase();
+    const userName = getUserName(t.userId).toLowerCase();
+    const matchesSearch =
+      !q ||
+      String(t.title || '').toLowerCase().includes(q) ||
+      userName.includes(q);
+    return matchesStatus && matchesSearch;
+  });
+
   return `
     <div class="panel">
       <div class="toolbar">
-        <h3>Transactions (${state.transactions.length})</h3>
-        <button class="btn btn-outline btn-sm" id="export-transactions-csv">Export CSV</button>
+        <div class="tabs">
+          ${['all', 'Completed', 'Pending', 'Refunded']
+            .map(
+              (f) =>
+                `<button class="tab-btn ${state.txFilter === f ? 'active' : ''}" data-tx-filter="${f}">${f === 'all' ? `All (${state.transactions.length})` : f}</button>`
+            )
+            .join('')}
+        </div>
+        <div style="display:flex;gap:8px;align-items:center;">
+          <input class="input" id="search-input" style="max-width:220px;" placeholder="Search transactions..." value="${esc(state.search)}" />
+          <button class="btn btn-outline btn-sm" id="export-transactions-csv">Export CSV</button>
+        </div>
       </div>
       <div class="table-wrap">
         <table>
@@ -721,7 +847,7 @@ function renderTransactionsTab() {
             </tr>
           </thead>
           <tbody>
-            ${state.transactions
+            ${filtered
               .map(
                 (t) => `
               <tr>
@@ -742,9 +868,33 @@ function renderTransactionsTab() {
 }
 
 function renderFeedbacksTab() {
+  const q = state.search.toLowerCase();
+  const filtered = state.feedbacks.filter((f) => {
+    const st = String(f.status || 'Pending');
+    const matchesStatus =
+      state.feedbackFilter === 'all' ||
+      st.toLowerCase() === state.feedbackFilter.toLowerCase();
+    const providerName = getUserName(f.provider_id).toLowerCase();
+    const matchesSearch =
+      !q ||
+      String(f.comment || '').toLowerCase().includes(q) ||
+      providerName.includes(q);
+    return matchesStatus && matchesSearch;
+  });
+
   return `
     <div class="panel">
-      <div class="toolbar"><h3>Customer Feedbacks (${state.feedbacks.length})</h3></div>
+      <div class="toolbar">
+        <div class="tabs">
+          ${['all', 'Pending', 'Reviewed']
+            .map(
+              (f) =>
+                `<button class="tab-btn ${state.feedbackFilter === f ? 'active' : ''}" data-feedback-filter="${f}">${f === 'all' ? `All (${state.feedbacks.length})` : f}</button>`
+            )
+            .join('')}
+        </div>
+        <input class="input" id="search-input" style="max-width:220px;" placeholder="Search feedbacks..." value="${esc(state.search)}" />
+      </div>
       <div class="table-wrap">
         <table>
           <thead>
@@ -758,7 +908,7 @@ function renderFeedbacksTab() {
             </tr>
           </thead>
           <tbody>
-            ${state.feedbacks
+            ${filtered
               .map((f) => {
                 const img = getServiceImageSrc(f);
                 return `
@@ -781,12 +931,40 @@ function renderFeedbacksTab() {
 }
 
 function renderComplaintsTab() {
+  const q = state.search.toLowerCase();
+  const filtered = state.complaints.filter((c) => {
+    const st = String(c.status || 'Open');
+    const matchesStatus =
+      state.complaintFilter === 'all' ||
+      st.toLowerCase() === state.complaintFilter.toLowerCase();
+    const customerName = getUserName(c.customer_id).toLowerCase();
+    const providerName = getUserName(c.provider_id).toLowerCase();
+    const matchesSearch =
+      !q ||
+      String(c.subject || '').toLowerCase().includes(q) ||
+      String(c.reason || '').toLowerCase().includes(q) ||
+      String(c.service_title || '').toLowerCase().includes(q) ||
+      customerName.includes(q) ||
+      providerName.includes(q);
+    return matchesStatus && matchesSearch;
+  });
+
   return `
     <div class="panel">
-      <div class="toolbar"><h3>Customer & Booking Complaints (${state.complaints.length})</h3></div>
+      <div class="toolbar">
+        <div class="tabs">
+          ${['all', 'Open', 'Resolved']
+            .map(
+              (f) =>
+                `<button class="tab-btn ${state.complaintFilter === f ? 'active' : ''}" data-complaint-filter="${f}">${f === 'all' ? `All (${state.complaints.length})` : f}</button>`
+            )
+            .join('')}
+        </div>
+        <input class="input" id="search-input" style="max-width:220px;" placeholder="Search complaints..." value="${esc(state.search)}" />
+      </div>
       ${
-        state.complaints.length === 0
-          ? '<p style="color:var(--muted);font-size:13px;">No complaints or disputes submitted yet.</p>'
+        filtered.length === 0
+          ? '<p style="color:var(--muted);font-size:13px;">No complaints match the current filter.</p>'
           : `
       <div class="table-wrap">
         <table>
@@ -801,7 +979,7 @@ function renderComplaintsTab() {
             </tr>
           </thead>
           <tbody>
-            ${state.complaints
+            ${filtered
               .map(
                 (c) => `
               <tr>
@@ -951,6 +1129,11 @@ function renderModalsAndToasts() {
             <textarea class="input" id="complaint-response-input" rows="3" placeholder="Write official Admin response...">${esc(c.admin_response || '')}</textarea>
             <div class="actions-row" style="justify-content:flex-end;margin-top:14px;">
               <button class="btn btn-outline btn-sm" id="close-modal-2">Cancel</button>
+              ${
+                c.booking_id
+                  ? '<button class="btn btn-danger btn-sm" id="confirm-refund-complaint-btn">Resolve & Refund</button>'
+                  : ''
+              }
               <button class="btn btn-success btn-sm" id="confirm-resolve-complaint-btn">Mark Resolved</button>
             </div>
           </div>
@@ -1118,6 +1301,34 @@ function renderDashboard() {
     };
   });
 
+  document.querySelectorAll('[data-booking-filter]').forEach((el) => {
+    el.onclick = () => {
+      state.bookingFilter = el.dataset.bookingFilter;
+      render();
+    };
+  });
+
+  document.querySelectorAll('[data-tx-filter]').forEach((el) => {
+    el.onclick = () => {
+      state.txFilter = el.dataset.txFilter;
+      render();
+    };
+  });
+
+  document.querySelectorAll('[data-feedback-filter]').forEach((el) => {
+    el.onclick = () => {
+      state.feedbackFilter = el.dataset.feedbackFilter;
+      render();
+    };
+  });
+
+  document.querySelectorAll('[data-complaint-filter]').forEach((el) => {
+    el.onclick = () => {
+      state.complaintFilter = el.dataset.complaintFilter;
+      render();
+    };
+  });
+
   const searchInput = document.getElementById('search-input');
   if (searchInput) {
     searchInput.oninput = (e) => {
@@ -1193,7 +1404,14 @@ function renderDashboard() {
   if (confirmResolveComplaintBtn) {
     confirmResolveComplaintBtn.onclick = () => {
       const reply = document.getElementById('complaint-response-input')?.value.trim() || '';
-      resolveComplaint(state.selectedComplaintId, 'Resolved', reply);
+      resolveComplaint(state.selectedComplaintId, 'Resolved', reply, false);
+    };
+  }
+  const confirmRefundComplaintBtn = document.getElementById('confirm-refund-complaint-btn');
+  if (confirmRefundComplaintBtn) {
+    confirmRefundComplaintBtn.onclick = () => {
+      const reply = document.getElementById('complaint-response-input')?.value.trim() || '';
+      resolveComplaint(state.selectedComplaintId, 'Resolved', reply, true);
     };
   }
   const confirmDeleteBtn = document.getElementById('confirm-delete-btn');
@@ -1281,11 +1499,25 @@ function renderDashboard() {
 
   document.querySelectorAll('[data-user-role]').forEach((el) => {
     el.onchange = async (e) => {
+      const nextRole = e.target.value;
+      const uid = el.dataset.userRole;
       try {
-        await updateDoc(doc(db, 'users', el.dataset.userRole), {
-          role: e.target.value,
+        await updateDoc(doc(db, 'users', uid), {
+          role: nextRole,
         });
-        showToast(`User role updated to ${e.target.value}.`);
+        await setDoc(
+          doc(db, 'public_profiles', uid),
+          { uid, role: nextRole },
+          { merge: true }
+        ).catch(() => {});
+        await sendAdminNotification(
+          uid,
+          'Account Role Updated',
+          `Your account role has been changed to ${nextRole} by Admin.`,
+          'account_status',
+          {}
+        );
+        showToast(`User role updated to ${nextRole}.`);
       } catch (err) {
         showToast(err.message || 'Failed to update user role.', 'error');
       }
@@ -1358,6 +1590,17 @@ onAuthStateChanged(auth, async (user) => {
       state.user = user;
       state.profile = data;
       state.authError = '';
+      setDoc(
+        doc(db, 'public_profiles', user.uid),
+        {
+          uid: user.uid,
+          name: data?.name || 'Admin',
+          role: data?.role || 'Admin',
+          isOnline: true,
+          lastSeen: serverTimestamp(),
+        },
+        { merge: true }
+      ).catch(() => {});
       if (!initialSubscribed) {
         initialSubscribed = true;
         subscribeAll();
