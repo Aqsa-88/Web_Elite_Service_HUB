@@ -62,6 +62,7 @@ const state = {
   loadingData: true,
   selectedServiceId: null,
   selectedComplaintId: null,
+  selectedKycUserId: null,
   confirmDeleteId: null,
   confirmRejectId: null,
   toasts: [],
@@ -355,7 +356,7 @@ async function resolveComplaint(complaintId, status, responseText, issueRefund =
     }
 
     await updateDoc(doc(db, 'complaints', complaintId), {
-      status,
+      status: refundRecorded ? 'Refunded' : status,
       admin_response: responseText,
     });
     if (c?.customer_id) {
@@ -462,6 +463,27 @@ function statusBadge(status) {
     return `<span class="badge badge-rejected">${esc(s)}</span>`;
   }
   return `<span class="badge badge-pending">${esc(s)}</span>`;
+}
+
+async function updateProviderKyc(uid, kycStatus) {
+  try {
+    await updateDoc(doc(db, 'users', uid), { kycStatus });
+    await setDoc(doc(db, 'public_profiles', uid), { uid, kycStatus }, { merge: true }).catch(() => { });
+    await sendAdminNotification(
+      uid,
+      `KYC ${kycStatus}`,
+      kycStatus === 'Verified'
+        ? 'Congratulations! Your CNIC & Skill KYC is verified. Your Verified/Gold badge is now live.'
+        : 'Your KYC verification was not approved. Please upload a clearer CNIC/certificate photo.',
+      'account_status',
+      {}
+    );
+    state.selectedKycUserId = null;
+    showToast(`Provider KYC marked as ${kycStatus}.`);
+    render();
+  } catch (err) {
+    showToast(err.message || 'Failed to update KYC status.', 'error');
+  }
 }
 
 function renderAuth() {
@@ -740,6 +762,7 @@ function renderUsersTab() {
               <th>Phone</th>
               <th>Role</th>
               <th>Status</th>
+              <th>KYC</th>
               <th>Manage Role</th>
               <th>Access</th>
             </tr>
@@ -757,6 +780,15 @@ function renderUsersTab() {
                   ${u.isSuspended
             ? '<span class="badge badge-rejected">Suspended</span>'
             : (u.isOnline ? '<span class="badge badge-approved">Online</span>' : '<span class="badge badge-neutral">Offline</span>')}
+                </td>
+                <td>
+                  ${u.kycStatus === 'Verified'
+            ? '<span class="badge badge-approved">Verified</span>'
+            : (u.kycStatus === 'Pending'
+              ? `<button class="btn btn-outline btn-sm" data-review-kyc="${esc(u.id)}">Review KYC</button>`
+              : (u.kycStatus === 'Rejected'
+                ? `<button class="btn btn-outline btn-sm" data-review-kyc="${esc(u.id)}">Rejected</button>`
+                : '<span style="color:var(--muted);font-size:12px;">-</span>'))}
                 </td>
                 <td>
                   <select class="input" style="width:150px;padding:6px 8px;" data-user-role="${esc(u.id)}" ${u.id === state.user.uid ? 'disabled' : ''}>
@@ -1138,7 +1170,7 @@ function renderComplaintsTab() {
     <div class="panel">
       <div class="toolbar">
         <div class="tabs">
-          ${['all', 'Open', 'Resolved']
+          ${['all', 'Open', 'In Review', 'Resolved', 'Refunded']
       .map(
         (f) =>
           `<button class="tab-btn ${state.complaintFilter === f ? 'active' : ''}" data-complaint-filter="${f}">${f === 'all' ? `All (${state.complaints.length})` : f}</button>`
@@ -1300,23 +1332,50 @@ function renderModalsAndToasts() {
   } else if (state.selectedComplaintId) {
     const c = state.complaints.find((x) => x.id === state.selectedComplaintId);
     if (c) {
+      const evImg = c.evidence_image_base64 ? getServiceImageSrc({ image_base64: c.evidence_image_base64 }) : '';
       modalHtml = `
         <div class="modal-backdrop" id="modal-backdrop">
-          <div class="modal-card" style="max-width:460px;">
+          <div class="modal-card" style="max-width:480px;">
             <div class="modal-header">
-              <h3>Resolve Complaint</h3>
+              <h3>Resolve Complaint / Dispute</h3>
               <button class="btn btn-ghost btn-sm" id="close-modal">Close</button>
             </div>
             <p style="font-size:13px;margin-bottom:6px;"><strong>Subject:</strong> ${esc(c.subject)}</p>
             <p style="font-size:12.5px;color:var(--muted);margin-bottom:10px;">${esc(c.reason)}</p>
+            ${evImg ? `<img src="${esc(evImg)}" alt="Evidence" style="width:100%;max-height:180px;object-fit:cover;border-radius:10px;margin-bottom:10px;border:1px solid var(--border);" />` : ''}
             <textarea class="input" id="complaint-response-input" rows="3" placeholder="Write official Admin response...">${esc(c.admin_response || '')}</textarea>
-            <div class="actions-row" style="justify-content:flex-end;margin-top:14px;">
+            <div class="actions-row" style="justify-content:flex-end;margin-top:14px;flex-wrap:wrap;gap:6px;">
               <button class="btn btn-outline btn-sm" id="close-modal-2">Cancel</button>
+              <button class="btn btn-outline btn-sm" id="confirm-review-complaint-btn">In Review</button>
               ${c.booking_id
           ? '<button class="btn btn-danger btn-sm" id="confirm-refund-complaint-btn">Resolve & Refund</button>'
           : ''
         }
               <button class="btn btn-success btn-sm" id="confirm-resolve-complaint-btn">Mark Resolved</button>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+  } else if (state.selectedKycUserId) {
+    const u = state.users.find((x) => x.id === state.selectedKycUserId);
+    if (u) {
+      const kycImg = u.kycDocBase64 ? getServiceImageSrc({ image_base64: u.kycDocBase64 }) : '';
+      modalHtml = `
+        <div class="modal-backdrop" id="modal-backdrop">
+          <div class="modal-card" style="max-width:460px;">
+            <div class="modal-header">
+              <h3>Provider KYC Verification</h3>
+              <button class="btn btn-ghost btn-sm" id="close-modal">Close</button>
+            </div>
+            <p style="font-size:13px;margin-bottom:4px;"><strong>Provider:</strong> ${esc(u.name || u.email || '-')}</p>
+            <p style="font-size:12.5px;margin-bottom:4px;"><strong>Skill Title:</strong> ${esc(u.kycSkillTitle || '-')}</p>
+            <p style="font-size:12.5px;margin-bottom:10px;"><strong>CNIC Last 4 Digits:</strong> ****-${esc(u.kycCnicLast4 || '----')}</p>
+            ${kycImg ? `<img src="${esc(kycImg)}" alt="KYC Document" style="width:100%;max-height:220px;object-fit:contain;border-radius:10px;margin-bottom:12px;border:1px solid var(--border);background:#f8fafc;" />` : '<p style="font-size:12px;color:var(--muted);">No ID image attached.</p>'}
+            <div class="actions-row" style="justify-content:flex-end;margin-top:14px;">
+              <button class="btn btn-outline btn-sm" id="close-modal-2">Cancel</button>
+              <button class="btn btn-danger btn-sm" id="confirm-reject-kyc-btn">Reject KYC</button>
+              <button class="btn btn-success btn-sm" id="confirm-verify-kyc-btn">Verify KYC</button>
             </div>
           </div>
         </div>
@@ -1564,6 +1623,7 @@ function renderDashboard() {
   const closeModal = () => {
     state.selectedServiceId = null;
     state.selectedComplaintId = null;
+    state.selectedKycUserId = null;
     state.confirmDeleteId = null;
     state.confirmRejectId = null;
     render();
@@ -1585,6 +1645,13 @@ function renderDashboard() {
       updateServiceStatus(state.confirmRejectId, 'Rejected', false, reason);
     };
   }
+  const confirmReviewComplaintBtn = document.getElementById('confirm-review-complaint-btn');
+  if (confirmReviewComplaintBtn) {
+    confirmReviewComplaintBtn.onclick = () => {
+      const reply = document.getElementById('complaint-response-input')?.value.trim() || 'Under Admin review.';
+      resolveComplaint(state.selectedComplaintId, 'In Review', reply, false);
+    };
+  }
   const confirmResolveComplaintBtn = document.getElementById('confirm-resolve-complaint-btn');
   if (confirmResolveComplaintBtn) {
     confirmResolveComplaintBtn.onclick = () => {
@@ -1596,9 +1663,23 @@ function renderDashboard() {
   if (confirmRefundComplaintBtn) {
     confirmRefundComplaintBtn.onclick = () => {
       const reply = document.getElementById('complaint-response-input')?.value.trim() || '';
-      resolveComplaint(state.selectedComplaintId, 'Resolved', reply, true);
+      resolveComplaint(state.selectedComplaintId, 'Refunded', reply, true);
     };
   }
+  const confirmVerifyKycBtn = document.getElementById('confirm-verify-kyc-btn');
+  if (confirmVerifyKycBtn) {
+    confirmVerifyKycBtn.onclick = () => updateProviderKyc(state.selectedKycUserId, 'Verified');
+  }
+  const confirmRejectKycBtn = document.getElementById('confirm-reject-kyc-btn');
+  if (confirmRejectKycBtn) {
+    confirmRejectKycBtn.onclick = () => updateProviderKyc(state.selectedKycUserId, 'Rejected');
+  }
+  document.querySelectorAll('[data-review-kyc]').forEach((el) => {
+    el.onclick = () => {
+      state.selectedKycUserId = el.dataset.reviewKyc;
+      render();
+    };
+  });
   const confirmDeleteBtn = document.getElementById('confirm-delete-btn');
   if (confirmDeleteBtn) {
     confirmDeleteBtn.onclick = () => removeService(state.confirmDeleteId);
