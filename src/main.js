@@ -570,6 +570,7 @@ async function sendChatMessage(text) {
   await addDoc(collection(db, 'chats', chat.id, 'messages'), {
     senderId: state.user.uid,
     text: text.trim(),
+    messageType: 'text',
     timestamp: serverTimestamp(),
     isRead: false,
   });
@@ -1564,6 +1565,32 @@ function renderCategoriesTab() {
   `;
 }
 
+function renderChatMessageHtml(m) {
+  const isMine = m.senderId === state.user.uid;
+  const imgSrc = m.mediaBase64 ? getServiceImageSrc({ image_base64: m.mediaBase64 }) : '';
+  let contentHtml = esc(m.text);
+
+  if (m.messageType === 'image' && imgSrc) {
+    contentHtml = '<img src="' + esc(imgSrc) + '" style="max-width:200px;border-radius:8px;display:block;margin-bottom:4px;" /><div>' + esc(m.text) + '</div>';
+  } else if (m.messageType === 'document') {
+    const docImg = imgSrc ? '<img src="' + esc(imgSrc) + '" style="max-width:180px;border-radius:6px;margin-top:4px;" />' : '';
+    contentHtml = '<div><strong>📄 ' + esc(m.fileName || 'Document') + '</strong></div><div style="font-size:12px;opacity:0.9;">' + esc(m.text) + '</div>' + docImg;
+  } else if (m.messageType === 'location') {
+    const gps = m.latitude ? '<div style="font-size:11px;opacity:0.85;">GPS: ' + esc(m.latitude) + ', ' + esc(m.longitude) + '</div>' : '';
+    contentHtml = '<div>📍 <strong>' + esc(m.locationLabel || m.text) + '</strong></div>' + gps;
+  } else if (m.messageType === 'call') {
+    contentHtml = '<div>📞 ' + esc(m.text) + '</div>';
+  }
+
+  let ticks = '';
+  if (isMine) {
+    const tickColor = m.isRead ? '#38bdf8' : 'rgba(255,255,255,0.7)';
+    ticks = '<span style="margin-left:6px;font-size:10px;color:' + tickColor + ';">' + (m.isRead ? '✓✓' : '✓') + '</span>';
+  }
+
+  return '<div class="msg ' + (isMine ? 'mine' : 'theirs') + '">' + contentHtml + ticks + '</div>';
+}
+
 function renderChatsTab() {
   const activeChat = state.chats.find((c) => c.id === state.activeChatId);
   const activeOtherId = activeChat
@@ -1609,28 +1636,7 @@ function renderChatsTab() {
             ${activeChat.serviceTitle ? `<span class="badge badge-neutral">${esc(activeChat.serviceTitle)}</span>` : ''}
           </div>
           <div class="chat-messages" id="chat-messages">
-            ${state.messages
-        .map((m) => {
-          const isMine = m.senderId === state.user.uid;
-          const imgSrc = m.mediaBase64 ? getServiceImageSrc({ image_base64: m.mediaBase64 }) : '';
-          let contentHtml = esc(m.text);
-          if (m.messageType === 'image' && imgSrc) {
-            contentHtml = `<img src="${esc(imgSrc)}" style="max-width:200px;border-radius:8px;display:block;margin-bottom:4px;" /><div>${esc(m.text)}</div>`;
-          } else if (m.messageType === 'document') {
-            contentHtml = `<div><strong>📄 ${esc(m.fileName || 'Document')}</strong></div><div style="font-size:12px;opacity:0.9;">${esc(m.text)}</div>${imgSrc ? `<img src="${esc(imgSrc)}" style="max-width:180px;border-radius:6px;margin-top:4px;" />` : ''}`;
-          } else if (m.messageType === 'location') {
-            contentHtml = `<div>📍 <strong>${esc(m.locationLabel || m.text)}</strong></div>${m.latitude ? `<div style="font-size:11px;opacity:0.85;">GPS: ${esc(m.latitude)}, ${esc(m.longitude)}</div>` : ''}`;
-          } else if (m.messageType === 'call') {
-            contentHtml = `<div>📞 ${esc(m.text)}</div>`;
-          }
-          const ticks = isMine ? `<span style="margin-left:6px;font-size:10px;color:${m.isRead ? '#38bdf8' : 'rgba(255,255,255,0.7)'};">${m.isRead ? '✓✓' : '✓'}</span>` : '';
-          return `
-              <div class="msg ${isMine ? 'mine' : 'theirs'}">
-                ${contentHtml}${ticks}
-              </div>
-            `;
-        })
-        .join('')}
+            ${state.messages.map((m) => renderChatMessageHtml(m)).join('')}
           </div>
           <form class="chat-form" id="chat-form">
             <input class="input" id="chat-input" type="text" placeholder="Type reply..." autocomplete="off" required />
