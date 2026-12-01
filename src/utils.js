@@ -108,6 +108,46 @@ export function computeAdminWalletMetrics(transactions = [], commissions = []) {
   };
 }
 
+export function computeOverviewAnalytics(services = [], bookings = []) {
+  const categoryCounts = new Map();
+  for (const s of services) {
+    const rawCat = String(s?.category_id || s?.categoryId || 'Other').trim() || 'Other';
+    categoryCounts.set(rawCat, (categoryCounts.get(rawCat) || 0) + 1);
+  }
+  const totalServices = services.length || 1;
+  const categoryDistribution = Array.from(categoryCounts.entries())
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 6)
+    .map(([name, count]) => ({
+      name,
+      count,
+      pct: Math.round((count / totalServices) * 100),
+    }));
+
+  let pending = 0;
+  let activeOrConfirmed = 0;
+  let completed = 0;
+  let cancelledOrRefunded = 0;
+  for (const b of bookings) {
+    const st = String(b?.bookingStatus || 'Pending').trim().toLowerCase();
+    if (st === 'completed') completed += 1;
+    else if (st === 'confirmed' || st === 'active') activeOrConfirmed += 1;
+    else if (st === 'cancelled' || st === 'refunded') cancelledOrRefunded += 1;
+    else pending += 1;
+  }
+
+  return {
+    categoryDistribution,
+    bookingBreakdown: {
+      pending,
+      activeOrConfirmed,
+      completed,
+      cancelledOrRefunded,
+      total: bookings.length,
+    },
+  };
+}
+
 export function buildCsvText(headers, rows) {
   const sanitizeCell = (v) => {
     const str = String(v ?? '');

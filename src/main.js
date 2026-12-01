@@ -27,6 +27,7 @@ import {
   buildCsvText,
   buildSlotDocId,
   computeAdminWalletMetrics,
+  computeOverviewAnalytics,
   extractNumericPrice,
   isBoostActive,
 } from './utils.js';
@@ -45,6 +46,7 @@ const state = {
   userRoleFilter: 'all',
   bookingFilter: 'all',
   txFilter: 'all',
+  payoutFilter: 'all',
   feedbackFilter: 'all',
   complaintFilter: 'all',
   search: '',
@@ -52,6 +54,7 @@ const state = {
   users: [],
   bookings: [],
   transactions: [],
+  payouts: [],
   commissions: [],
   wallet: null,
   feedbacks: [],
@@ -63,6 +66,7 @@ const state = {
   selectedServiceId: null,
   selectedComplaintId: null,
   selectedKycUserId: null,
+  selectedPayoutId: null,
   confirmDeleteId: null,
   confirmRejectId: null,
   toasts: [],
@@ -175,7 +179,14 @@ function subscribeAll() {
     render();
   });
 
-  state.unsubscribers.push(u1, u2, u3, u4, u5, u6, u7, u8, u9);
+  const u10 = onSnapshot(collection(db, 'payout_requests'), (snap) => {
+    state.payouts = snap.docs
+      .map((d) => ({ id: d.id, ...d.data() }))
+      .sort((a, b) => (b.createdAt?.seconds || 0) - (a.createdAt?.seconds || 0));
+    render();
+  });
+
+  state.unsubscribers.push(u1, u2, u3, u4, u5, u6, u7, u8, u9, u10);
 }
 
 function openChat(chatId) {
@@ -378,6 +389,35 @@ async function resolveComplaint(complaintId, status, responseText, issueRefund =
   }
 }
 
+async function processPayout(payoutId, nextStatus, payoutRef = '', adminNote = '') {
+  try {
+    const p = state.payouts.find((x) => x.id === payoutId);
+    await updateDoc(doc(db, 'payout_requests', payoutId), {
+      status: nextStatus,
+      payoutRef: payoutRef || null,
+      adminNote: adminNote || null,
+      updatedAt: serverTimestamp(),
+    });
+    if (p?.providerId) {
+      const msg =
+        nextStatus === 'Paid'
+          ? `Your payout request of PKR ${p.amount || 0} via ${p.method || ''} has been PAID.${payoutRef ? ` Ref: ${payoutRef}` : ''}`
+          : `Your payout request of PKR ${p.amount || 0} was rejected.${adminNote ? ` Reason: ${adminNote}` : ''}`;
+      await sendAdminNotification(
+        p.providerId,
+        nextStatus === 'Paid' ? 'Payout Disbursed' : 'Payout Request Update',
+        msg,
+        'payout_status',
+        { payoutId }
+      );
+    }
+    state.selectedPayoutId = null;
+    showToast(`Payout marked as ${nextStatus}.`);
+  } catch (err) {
+    showToast(err.message || 'Failed to process payout.', 'error');
+  }
+}
+
 async function removeFeedback(feedbackId) {
   try {
     const fb = state.feedbacks.find((x) => x.id === feedbackId);
@@ -554,6 +594,14 @@ function renderOverview() {
     String(u.role || '').toLowerCase().includes('provider')
   );
   const walletMetrics = computeAdminWalletMetrics(state.transactions, state.commissions);
+  const analytics = computeOverviewAnalytics(state.services, state.bookings);
+  const bTotal = analytics.bookingBreakdown.total || 1;
+  const bookingBars = [
+    { label: 'Pending', count: analytics.bookingBreakdown.pending, color: '#d97706' },
+    { label: 'Confirmed / Active', count: analytics.bookingBreakdown.activeOrConfirmed, color: '#0284c7' },
+    { label: 'Completed', count: analytics.bookingBreakdown.completed, color: '#16a34a' },
+    { label: 'Cancelled / Refunded', count: analytics.bookingBreakdown.cancelledOrRefunded, color: '#dc2626' },
+  ];
 
   return `
     <div class="wallet-hero">
@@ -593,6 +641,50 @@ function renderOverview() {
       <div class="stat-card">
         <div class="stat-label">Feedbacks</div>
         <div class="stat-value">${state.feedbacks.length}</div>
+      </div>
+    </div>
+
+    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:16px;margin-bottom:18px;">
+      <div class="panel" style="margin-bottom:0;">
+        <h3 style="margin-bottom:12px;">Category Distribution</h3>
+        ${analytics.categoryDistribution.length === 0
+      ? '<p style="color:var(--muted);font-size:13px;">No service categories available.</p>'
+      : analytics.categoryDistribution
+        .map(
+          (cat) => `
+            <div style="margin-bottom:10px;">
+              <div style="display:flex;justify-content:space-between;font-size:12.5px;margin-bottom:4px;">
+                <span style="font-weight:600;">${esc(cat.name)}</span>
+                <span style="color:var(--muted);">${cat.count} (${cat.pct}%)</span>
+              </div>
+              <div style="height:8px;background:#e2e8f0;border-radius:99px;overflow:hidden;">
+                <div style="height:100%;width:${cat.pct}%;background:var(--teal);border-radius:99px;"></div>
+              </div>
+            </div>
+          `
+        )
+        .join('')
+    }
+      </div>
+
+      <div class="panel" style="margin-bottom:0;">
+        <h3 style="margin-bottom:12px;">Booking Pipeline Breakdown</h3>
+        ${bookingBars
+      .map((row) => {
+        const pct = Math.round((row.count / bTotal) * 100);
+        return `
+            <div style="margin-bottom:10px;">
+              <div style="display:flex;justify-content:space-between;font-size:12.5px;margin-bottom:4px;">
+                <span style="font-weight:600;">${row.label}</span>
+                <span style="color:var(--muted);">${row.count} (${pct}%)</span>
+              </div>
+              <div style="height:8px;background:#e2e8f0;border-radius:99px;overflow:hidden;">
+                <div style="height:100%;width:${pct}%;background:${row.color};border-radius:99px;"></div>
+              </div>
+            </div>
+          `;
+      })
+      .join('')}
       </div>
     </div>
 
@@ -1223,6 +1315,82 @@ function renderComplaintsTab() {
   `;
 }
 
+function renderPayoutsTab() {
+  const q = state.search.toLowerCase();
+  const filtered = state.payouts.filter((p) => {
+    const st = String(p.status || 'Pending');
+    const matchesStatus =
+      state.payoutFilter === 'all' ||
+      st.toLowerCase() === state.payoutFilter.toLowerCase();
+    const provider = String(p.providerName || getUserName(p.providerId)).toLowerCase();
+    const matchesSearch =
+      !q ||
+      provider.includes(q) ||
+      String(p.method || '').toLowerCase().includes(q) ||
+      String(p.accountNumber || '').toLowerCase().includes(q);
+    return matchesStatus && matchesSearch;
+  });
+
+  return `
+    <div class="panel">
+      <div class="toolbar">
+        <div class="tabs">
+          ${['all', 'Pending', 'Paid', 'Rejected']
+      .map(
+        (f) =>
+          `<button class="tab-btn ${state.payoutFilter === f ? 'active' : ''}" data-payout-filter="${f}">${f === 'all' ? `All (${state.payouts.length})` : f}</button>`
+      )
+      .join('')}
+        </div>
+        <input class="input" id="search-input" style="max-width:220px;" placeholder="Search payouts..." value="${esc(state.search)}" />
+      </div>
+      ${filtered.length === 0
+      ? '<p style="color:var(--muted);font-size:13px;">No payout requests match the current filter.</p>'
+      : `
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Provider</th>
+              <th>Method & Account</th>
+              <th>Amount</th>
+              <th>Status</th>
+              <th>Requested</th>
+              <th>Action</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${filtered
+        .map(
+          (p) => `
+              <tr>
+                <td style="font-weight:600;">${esc(p.providerName || getUserName(p.providerId))}</td>
+                <td>
+                  <div style="font-weight:600;">${esc(p.method || '-')}</div>
+                  <div style="font-size:11.5px;color:var(--muted);">${esc(p.accountTitle || '')} • ${esc(p.accountNumber || '')}</div>
+                  ${p.payoutRef ? `<div style="font-size:11px;color:#16a34a;font-weight:600;">Ref: ${esc(p.payoutRef)}</div>` : ''}
+                </td>
+                <td style="font-weight:700;">PKR ${esc(p.amount || 0)}</td>
+                <td>${statusBadge(p.status || 'Pending')}</td>
+                <td>${esc(formatDate(p.createdAt))}</td>
+                <td>
+                  <button class="btn btn-outline btn-sm" data-process-payout="${esc(p.id)}">
+                    ${String(p.status || 'Pending') === 'Pending' ? 'Process' : 'Details'}
+                  </button>
+                </td>
+              </tr>
+            `
+        )
+        .join('')}
+          </tbody>
+        </table>
+      </div>
+      `
+    }
+    </div>
+  `;
+}
+
 function renderChatsTab() {
   const activeChat = state.chats.find((c) => c.id === state.activeChatId);
   const activeOtherId = activeChat
@@ -1381,6 +1549,37 @@ function renderModalsAndToasts() {
         </div>
       `;
     }
+  } else if (state.selectedPayoutId) {
+    const p = state.payouts.find((x) => x.id === state.selectedPayoutId);
+    if (p) {
+      modalHtml = `
+        <div class="modal-backdrop" id="modal-backdrop">
+          <div class="modal-card" style="max-width:450px;">
+            <div class="modal-header">
+              <h3>Process Provider Payout</h3>
+              <button class="btn btn-ghost btn-sm" id="close-modal">Close</button>
+            </div>
+            <p style="font-size:13px;margin-bottom:4px;"><strong>Provider:</strong> ${esc(p.providerName || getUserName(p.providerId))}</p>
+            <p style="font-size:13px;margin-bottom:4px;"><strong>Amount:</strong> PKR ${esc(p.amount || 0)}</p>
+            <p style="font-size:12.5px;margin-bottom:4px;"><strong>Method:</strong> ${esc(p.method || '-')}</p>
+            <p style="font-size:12.5px;margin-bottom:12px;"><strong>Account:</strong> ${esc(p.accountTitle || '')} (${esc(p.accountNumber || '')})</p>
+            <div class="field">
+              <label>Transfer Reference ID (for Paid)</label>
+              <input class="input" id="payout-ref-input" value="${esc(p.payoutRef || '')}" placeholder="e.g. JC-994421 or Bank TXN ID" />
+            </div>
+            <div class="field">
+              <label>Admin Note / Rejection Reason (optional)</label>
+              <input class="input" id="payout-note-input" value="${esc(p.adminNote || '')}" placeholder="Reason if rejecting..." />
+            </div>
+            <div class="actions-row" style="justify-content:flex-end;margin-top:14px;">
+              <button class="btn btn-outline btn-sm" id="close-modal-2">Cancel</button>
+              <button class="btn btn-danger btn-sm" id="confirm-reject-payout-btn">Reject</button>
+              <button class="btn btn-success btn-sm" id="confirm-pay-payout-btn">Mark Paid</button>
+            </div>
+          </div>
+        </div>
+      `;
+    }
   } else if (state.confirmRejectId) {
     const s = state.services.find((x) => x.id === state.confirmRejectId);
     modalHtml = `
@@ -1438,6 +1637,9 @@ function renderDashboard() {
   const openComplaintsCount = state.complaints.filter(
     (c) => (c.status || 'Open').toLowerCase() !== 'resolved'
   ).length;
+  const pendingPayoutsCount = state.payouts.filter(
+    (p) => (p.status || 'Pending').toLowerCase() === 'pending'
+  ).length;
   const unreadChats = state.chats.reduce(
     (sum, c) => sum + (c.unreadCount?.[state.user.uid] || 0),
     0
@@ -1446,6 +1648,7 @@ function renderDashboard() {
   const navItems = [
     ['overview', 'Overview', ''],
     ['wallet', 'Admin Wallet', '10%'],
+    ['payouts', 'Payouts', pendingPayoutsCount || ''],
     ['services', 'Services', pendingCount || ''],
     ['users', 'Users', state.users.length || ''],
     ['bookings', 'Bookings', state.bookings.length || ''],
@@ -1458,6 +1661,7 @@ function renderDashboard() {
   const titles = {
     overview: 'Admin Overview',
     wallet: 'Admin Default Wallet & 10% Commissions',
+    payouts: 'Provider Payout Withdrawals',
     services: 'Service Approvals & Listings',
     users: 'Users Directory',
     bookings: 'Bookings Management',
@@ -1472,6 +1676,7 @@ function renderDashboard() {
     bodyHtml = '<div class="panel" style="text-align:center;color:var(--muted);">Loading Firebase data...</div>';
   } else if (state.tab === 'overview') bodyHtml = renderOverview();
   else if (state.tab === 'wallet') bodyHtml = renderWalletTab();
+  else if (state.tab === 'payouts') bodyHtml = renderPayoutsTab();
   else if (state.tab === 'services') bodyHtml = renderServicesTab();
   else if (state.tab === 'users') bodyHtml = renderUsersTab();
   else if (state.tab === 'bookings') bodyHtml = renderBookingsTab();
@@ -1573,6 +1778,13 @@ function renderDashboard() {
     };
   });
 
+  document.querySelectorAll('[data-payout-filter]').forEach((el) => {
+    el.onclick = () => {
+      state.payoutFilter = el.dataset.payoutFilter;
+      render();
+    };
+  });
+
   const searchInput = document.getElementById('search-input');
   if (searchInput) {
     searchInput.oninput = (e) => {
@@ -1624,6 +1836,7 @@ function renderDashboard() {
     state.selectedServiceId = null;
     state.selectedComplaintId = null;
     state.selectedKycUserId = null;
+    state.selectedPayoutId = null;
     state.confirmDeleteId = null;
     state.confirmRejectId = null;
     render();
@@ -1677,6 +1890,27 @@ function renderDashboard() {
   document.querySelectorAll('[data-review-kyc]').forEach((el) => {
     el.onclick = () => {
       state.selectedKycUserId = el.dataset.reviewKyc;
+      render();
+    };
+  });
+  const confirmPayPayoutBtn = document.getElementById('confirm-pay-payout-btn');
+  if (confirmPayPayoutBtn) {
+    confirmPayPayoutBtn.onclick = () => {
+      const ref = document.getElementById('payout-ref-input')?.value.trim() || '';
+      const note = document.getElementById('payout-note-input')?.value.trim() || '';
+      processPayout(state.selectedPayoutId, 'Paid', ref, note);
+    };
+  }
+  const confirmRejectPayoutBtn = document.getElementById('confirm-reject-payout-btn');
+  if (confirmRejectPayoutBtn) {
+    confirmRejectPayoutBtn.onclick = () => {
+      const note = document.getElementById('payout-note-input')?.value.trim() || 'Rejected by Admin';
+      processPayout(state.selectedPayoutId, 'Rejected', '', note);
+    };
+  }
+  document.querySelectorAll('[data-process-payout]').forEach((el) => {
+    el.onclick = () => {
+      state.selectedPayoutId = el.dataset.processPayout;
       render();
     };
   });

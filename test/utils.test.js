@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildCsvText, buildSlotDocId, computeAdminWalletMetrics, esc, formatDate, getServiceImageSrc, isBoostActive } from '../src/utils.js';
+import { buildCsvText, buildSlotDocId, computeAdminWalletMetrics, computeOverviewAnalytics, esc, formatDate, getServiceImageSrc, isBoostActive } from '../src/utils.js';
 
 test('esc escapes HTML special characters safely', () => {
   assert.equal(esc('<script>"hi"&\'x\'</script>'), '&lt;script&gt;&quot;hi&quot;&amp;&#39;x&#39;&lt;/script&gt;');
@@ -57,4 +57,25 @@ test('computeAdminWalletMetrics calculates 10% commissions and Ad Boost totals a
   assert.equal(res.boostRevenue, 500);
   assert.equal(res.refundedTotal, 200);
   assert.equal(res.netWalletBalance, 1300);
+});
+
+test('computeOverviewAnalytics aggregates category distribution and booking pipeline', () => {
+  const services = [
+    { category_id: 'Electrician' },
+    { category_id: 'Electrician' },
+    { category_id: 'Plumber' },
+    { category_id: 'AC Repair' },
+  ];
+  const bookings = [
+    { bookingStatus: 'Pending' },
+    { bookingStatus: 'Confirmed' },
+    { bookingStatus: 'Completed' },
+    { bookingStatus: 'Cancelled' },
+  ];
+  const out = computeOverviewAnalytics(services, bookings);
+  assert.equal(out.categoryDistribution[0].name, 'Electrician');
+  assert.equal(out.categoryDistribution[0].pct, 50);
+  assert.equal(out.bookingBreakdown.total, 4);
+  assert.equal(out.bookingBreakdown.completed, 1);
+  assert.equal(out.bookingBreakdown.cancelledOrRefunded, 1);
 });
