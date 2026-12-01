@@ -290,6 +290,22 @@ async function releaseBookingSlotIfAny(booking) {
   await deleteDoc(doc(db, 'booked_slots', slotId)).catch(() => { });
 }
 
+async function markBookingTransactionsAndCommissionRefunded(bookingId) {
+  if (!bookingId) return;
+  try {
+    const qTx = query(collection(db, 'transactions'), where('bookingId', '==', bookingId));
+    const snap = await getDocs(qTx);
+    for (const d of snap.docs) {
+      if (String(d.data()?.status || '').toLowerCase() === 'completed') {
+        await updateDoc(doc(db, 'transactions', d.id), { status: 'Refunded' });
+      }
+    }
+  } catch (_) { }
+  await updateDoc(doc(db, 'admin_commissions', bookingId), {
+    status: 'Refunded',
+  }).catch(() => { });
+}
+
 async function updateBookingStatus(bookingId, status) {
   try {
     const b = state.bookings.find((x) => x.id === bookingId);
@@ -298,6 +314,9 @@ async function updateBookingStatus(bookingId, status) {
     });
     if (status === 'Cancelled' || status === 'Refunded') {
       await releaseBookingSlotIfAny(b);
+    }
+    if (status === 'Refunded') {
+      await markBookingTransactionsAndCommissionRefunded(bookingId);
     }
     if (b?.userId) {
       await sendAdminNotification(
@@ -353,6 +372,7 @@ async function resolveComplaint(complaintId, status, responseText, issueRefund =
         bookingStatus: 'Refunded',
       });
       await releaseBookingSlotIfAny(b);
+      await markBookingTransactionsAndCommissionRefunded(c.booking_id);
       if (b?.userId || c.customer_id) {
         await addDoc(collection(db, 'transactions'), {
           userId: b?.userId || c.customer_id,
@@ -360,14 +380,12 @@ async function resolveComplaint(complaintId, status, responseText, issueRefund =
           bookingId: c.booking_id,
           title: `Refund Issued: ${b?.title || c.service_title || 'Booking'}`,
           amount: String(b?.price || '0'),
+          providerEarning: 0,
           paymentMethod: 'Admin Refund',
           status: 'Refunded',
           timestamp: serverTimestamp(),
         });
       }
-      await updateDoc(doc(db, 'admin_commissions', c.booking_id), {
-        status: 'Refunded',
-      }).catch(() => { });
       refundRecorded = true;
     }
 
@@ -1640,7 +1658,7 @@ function renderDashboard() {
     (s) => (s.approved_status || 'Pending').toLowerCase() === 'pending'
   ).length;
   const openComplaintsCount = state.complaints.filter(
-    (c) => (c.status || 'Open').toLowerCase() !== 'resolved'
+    (c) => !['resolved', 'refunded'].includes((c.status || 'Open').toLowerCase())
   ).length;
   const pendingPayoutsCount = state.payouts.filter(
     (p) => (p.status || 'Pending').toLowerCase() === 'pending'
