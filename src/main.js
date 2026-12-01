@@ -1610,13 +1610,26 @@ function renderChatsTab() {
           </div>
           <div class="chat-messages" id="chat-messages">
             ${state.messages
-        .map(
-          (m) => `
-              <div class="msg ${m.senderId === state.user.uid ? 'mine' : 'theirs'}">
-                ${esc(m.text)}
+        .map((m) => {
+          const isMine = m.senderId === state.user.uid;
+          const imgSrc = m.mediaBase64 ? getServiceImageSrc({ image_base64: m.mediaBase64 }) : '';
+          let contentHtml = esc(m.text);
+          if (m.messageType === 'image' && imgSrc) {
+            contentHtml = `<img src="${esc(imgSrc)}" style="max-width:200px;border-radius:8px;display:block;margin-bottom:4px;" /><div>${esc(m.text)}</div>`;
+          } else if (m.messageType === 'document') {
+            contentHtml = `<div><strong>📄 ${esc(m.fileName || 'Document')}</strong></div><div style="font-size:12px;opacity:0.9;">${esc(m.text)}</div>${imgSrc ? `<img src="${esc(imgSrc)}" style="max-width:180px;border-radius:6px;margin-top:4px;" />` : ''}`;
+          } else if (m.messageType === 'location') {
+            contentHtml = `<div>📍 <strong>${esc(m.locationLabel || m.text)}</strong></div>${m.latitude ? `<div style="font-size:11px;opacity:0.85;">GPS: ${esc(m.latitude)}, ${esc(m.longitude)}</div>` : ''}`;
+          } else if (m.messageType === 'call') {
+            contentHtml = `<div>📞 ${esc(m.text)}</div>`;
+          }
+          const ticks = isMine ? `<span style="margin-left:6px;font-size:10px;color:${m.isRead ? '#38bdf8' : 'rgba(255,255,255,0.7)'};">${m.isRead ? '✓✓' : '✓'}</span>` : '';
+          return `
+              <div class="msg ${isMine ? 'mine' : 'theirs'}">
+                ${contentHtml}${ticks}
               </div>
-            `
-        )
+            `;
+        })
         .join('')}
           </div>
           <form class="chat-form" id="chat-form">
