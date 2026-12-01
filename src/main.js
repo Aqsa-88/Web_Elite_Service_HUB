@@ -53,6 +53,7 @@ const state = {
   complaintFilter: 'all',
   search: '',
   services: [],
+  categories: [],
   users: [],
   bookings: [],
   transactions: [],
@@ -190,7 +191,14 @@ function subscribeAll() {
     render();
   });
 
-  state.unsubscribers.push(u1, u2, u3, u4, u5, u6, u7, u8, u9, u10);
+  const u11 = onSnapshot(query(collection(db, 'categories'), limit(100)), (snap) => {
+    state.categories = snap.docs
+      .map((d) => ({ id: d.id, ...d.data() }))
+      .sort((a, b) => String(a.name || '').localeCompare(String(b.name || '')));
+    render();
+  });
+
+  state.unsubscribers.push(u1, u2, u3, u4, u5, u6, u7, u8, u9, u10, u11);
 }
 
 function openChat(chatId) {
@@ -438,6 +446,82 @@ async function processPayout(payoutId, nextStatus, payoutRef = '', adminNote = '
     showToast(`Payout marked as ${nextStatus}.`);
   } catch (err) {
     showToast(err.message || 'Failed to process payout.', 'error');
+  }
+}
+
+const DEFAULT_CATEGORIES = [
+  'Real Estate',
+  'Car Rental',
+  'House Rental',
+  'Photography',
+  'Cafe & Restaurants',
+  'Flight Booking',
+  'Visa Services',
+  'Tour Packages',
+];
+
+async function createCategory(name, description = '') {
+  const cleanName = String(name || '').trim();
+  if (cleanName.length < 2) {
+    showToast('Enter a valid category name (min 2 chars).', 'error');
+    return;
+  }
+  const duplicate = state.categories.some(
+    (c) => String(c.name || '').trim().toLowerCase() === cleanName.toLowerCase()
+  );
+  if (duplicate) {
+    showToast('This category already exists.', 'error');
+    return;
+  }
+  try {
+    await addDoc(collection(db, 'categories'), {
+      name: cleanName,
+      description: String(description || '').trim(),
+      isActive: true,
+      createdAt: serverTimestamp(),
+    });
+    showToast(`Category "${cleanName}" created and live for Providers & Customers!`);
+  } catch (err) {
+    showToast(err.message || 'Failed to create category.', 'error');
+  }
+}
+
+async function seedDefaultCategories() {
+  try {
+    for (const name of DEFAULT_CATEGORIES) {
+      const exists = state.categories.some(
+        (c) => String(c.name || '').trim().toLowerCase() === name.toLowerCase()
+      );
+      if (!exists) {
+        await addDoc(collection(db, 'categories'), {
+          name,
+          description: 'Platform verified category',
+          isActive: true,
+          createdAt: serverTimestamp(),
+        });
+      }
+    }
+    showToast('Default categories synced to Firestore!');
+  } catch (err) {
+    showToast(err.message || 'Failed to seed categories.', 'error');
+  }
+}
+
+async function toggleCategoryActive(categoryId, nextActive) {
+  try {
+    await updateDoc(doc(db, 'categories', categoryId), { isActive: nextActive });
+    showToast(nextActive ? 'Category activated.' : 'Category hidden from dropdowns.');
+  } catch (err) {
+    showToast(err.message || 'Failed to update category.', 'error');
+  }
+}
+
+async function deleteCategory(categoryId) {
+  try {
+    await deleteDoc(doc(db, 'categories', categoryId));
+    showToast('Category deleted.');
+  } catch (err) {
+    showToast(err.message || 'Failed to delete category.', 'error');
   }
 }
 
@@ -1414,6 +1498,72 @@ function renderPayoutsTab() {
   `;
 }
 
+function renderCategoriesTab() {
+  return `
+    <div class="panel">
+      <div class="toolbar">
+        <h3>Add Service Category (Visible to All Providers & Customers)</h3>
+        <button class="btn btn-outline btn-sm" id="seed-categories-btn">Sync Default 8 Categories</button>
+      </div>
+      <form id="category-form" style="display:grid;grid-template-columns:1fr 1.4fr auto;gap:10px;align-items:end;">
+        <div class="field" style="margin:0;">
+          <label>Category Name</label>
+          <input class="input" id="cat-name-input" placeholder="e.g. Solar Installation, AC Repair" required />
+        </div>
+        <div class="field" style="margin:0;">
+          <label>Description (optional)</label>
+          <input class="input" id="cat-desc-input" placeholder="Short description for admin record" />
+        </div>
+        <button class="btn btn-primary" type="submit">Add Category</button>
+      </form>
+    </div>
+
+    <div class="panel">
+      <div class="toolbar">
+        <h3>Active & Hidden Categories (${state.categories.length})</h3>
+      </div>
+      ${state.categories.length === 0
+      ? '<p style="color:var(--muted);font-size:13px;">No custom Firestore categories yet — click "Sync Default 8 Categories" or add a new one above so Admin strictly controls all service categories.</p>'
+      : `
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Category Name</th>
+              <th>Description</th>
+              <th>Status</th>
+              <th>Actions</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${state.categories
+        .map(
+          (c) => `
+              <tr>
+                <td style="font-weight:600;">${esc(c.name || '-')}</td>
+                <td style="color:var(--muted);font-size:12.5px;">${esc(c.description || '-')}</td>
+                <td>${c.isActive !== false ? '<span class="badge badge-approved">Active</span>' : '<span class="badge badge-neutral">Hidden</span>'}</td>
+                <td>
+                  <div class="actions-row">
+                    <button class="btn btn-outline btn-sm" data-toggle-category="${esc(c.id)}" data-next-cat-active="${c.isActive !== false ? '0' : '1'}">
+                      ${c.isActive !== false ? 'Hide' : 'Activate'}
+                    </button>
+                    <button class="btn btn-danger btn-sm" data-delete-category="${esc(c.id)}">Delete</button>
+                  </div>
+                </td>
+              </tr>
+            `
+        )
+        .join('')}
+          </tbody>
+        </table>
+      </div>
+      `
+    }
+    </div>
+  `;
+}
+
 function renderChatsTab() {
   const activeChat = state.chats.find((c) => c.id === state.activeChatId);
   const activeOtherId = activeChat
@@ -1663,6 +1813,7 @@ function renderDashboard() {
   const pendingPayoutsCount = state.payouts.filter(
     (p) => (p.status || 'Pending').toLowerCase() === 'pending'
   ).length;
+  const activeCategoriesCount = state.categories.filter((c) => c.isActive !== false).length;
   const unreadChats = state.chats.reduce(
     (sum, c) => sum + (c.unreadCount?.[state.user.uid] || 0),
     0
@@ -1672,6 +1823,7 @@ function renderDashboard() {
     ['overview', 'Overview', ''],
     ['wallet', 'Admin Wallet', '10%'],
     ['payouts', 'Payouts', pendingPayoutsCount || ''],
+    ['categories', 'Categories', activeCategoriesCount || ''],
     ['services', 'Services', pendingCount || ''],
     ['users', 'Users', state.users.length || ''],
     ['bookings', 'Bookings', state.bookings.length || ''],
@@ -1685,6 +1837,7 @@ function renderDashboard() {
     overview: 'Admin Overview',
     wallet: 'Admin Default Wallet & 10% Commissions',
     payouts: 'Provider Payout Withdrawals',
+    categories: 'Admin-Managed Service Categories',
     services: 'Service Approvals & Listings',
     users: 'Users Directory',
     bookings: 'Bookings Management',
@@ -1700,6 +1853,7 @@ function renderDashboard() {
   } else if (state.tab === 'overview') bodyHtml = renderOverview();
   else if (state.tab === 'wallet') bodyHtml = renderWalletTab();
   else if (state.tab === 'payouts') bodyHtml = renderPayoutsTab();
+  else if (state.tab === 'categories') bodyHtml = renderCategoriesTab();
   else if (state.tab === 'services') bodyHtml = renderServicesTab();
   else if (state.tab === 'users') bodyHtml = renderUsersTab();
   else if (state.tab === 'bookings') bodyHtml = renderBookingsTab();
@@ -1949,6 +2103,25 @@ function renderDashboard() {
       state.selectedPayoutId = el.dataset.processPayout;
       render();
     };
+  });
+
+  const catForm = document.getElementById('category-form');
+  if (catForm) {
+    catForm.onsubmit = async (e) => {
+      e.preventDefault();
+      const name = document.getElementById('cat-name-input')?.value || '';
+      const desc = document.getElementById('cat-desc-input')?.value || '';
+      await createCategory(name, desc);
+    };
+  }
+  const seedCatsBtn = document.getElementById('seed-categories-btn');
+  if (seedCatsBtn) seedCatsBtn.onclick = seedDefaultCategories;
+  document.querySelectorAll('[data-toggle-category]').forEach((el) => {
+    el.onclick = () =>
+      toggleCategoryActive(el.dataset.toggleCategory, el.dataset.nextCatActive === '1');
+  });
+  document.querySelectorAll('[data-delete-category]').forEach((el) => {
+    el.onclick = () => deleteCategory(el.dataset.deleteCategory);
   });
   const confirmDeleteBtn = document.getElementById('confirm-delete-btn');
   if (confirmDeleteBtn) {
