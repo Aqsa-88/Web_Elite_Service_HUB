@@ -16,6 +16,7 @@ import {
   query,
   where,
   orderBy,
+  limit,
   serverTimestamp,
   increment,
 } from 'firebase/firestore';
@@ -41,7 +42,8 @@ const state = {
   authError: '',
   authSuccess: '',
   authBusy: false,
-  tab: 'overview', // overview | wallet | services | users | bookings | transactions | feedbacks | complaints | chats
+  dataLimit: 250,
+  tab: 'overview', // overview | wallet | payouts | services | users | bookings | transactions | feedbacks | complaints | chats
   serviceFilter: 'all', // all | Pending | Approved | Rejected
   userRoleFilter: 'all',
   bookingFilter: 'all',
@@ -101,40 +103,41 @@ function clearSubscriptions() {
 function subscribeAll() {
   clearSubscriptions();
   state.loadingData = true;
+  const maxDocs = state.dataLimit || 250;
 
-  const u1 = onSnapshot(collection(db, 'Services'), (snap) => {
+  const u1 = onSnapshot(query(collection(db, 'Services'), limit(maxDocs)), (snap) => {
     state.services = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
     state.loadingData = false;
     render();
   });
 
-  const u2 = onSnapshot(collection(db, 'users'), (snap) => {
+  const u2 = onSnapshot(query(collection(db, 'users'), limit(maxDocs)), (snap) => {
     state.users = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
     render();
   });
 
-  const u3 = onSnapshot(collection(db, 'bookings'), (snap) => {
+  const u3 = onSnapshot(query(collection(db, 'bookings'), limit(maxDocs)), (snap) => {
     state.bookings = snap.docs
       .map((d) => ({ id: d.id, ...d.data() }))
       .sort((a, b) => (b.timestamp?.seconds || 0) - (a.timestamp?.seconds || 0));
     render();
   });
 
-  const u4 = onSnapshot(collection(db, 'transactions'), (snap) => {
+  const u4 = onSnapshot(query(collection(db, 'transactions'), limit(maxDocs)), (snap) => {
     state.transactions = snap.docs
       .map((d) => ({ id: d.id, ...d.data() }))
       .sort((a, b) => (b.timestamp?.seconds || 0) - (a.timestamp?.seconds || 0));
     render();
   });
 
-  const u5 = onSnapshot(collection(db, 'feedbacks'), (snap) => {
+  const u5 = onSnapshot(query(collection(db, 'feedbacks'), limit(maxDocs)), (snap) => {
     state.feedbacks = snap.docs
       .map((d) => ({ id: d.id, ...d.data() }))
       .sort((a, b) => String(b.created_at || '').localeCompare(String(a.created_at || '')));
     render();
   });
 
-  const u6 = onSnapshot(collection(db, 'complaints'), (snap) => {
+  const u6 = onSnapshot(query(collection(db, 'complaints'), limit(maxDocs)), (snap) => {
     state.complaints = snap.docs
       .map((d) => ({ id: d.id, ...d.data() }))
       .sort((a, b) => (b.created_at?.seconds || 0) - (a.created_at?.seconds || 0));
@@ -143,7 +146,8 @@ function subscribeAll() {
 
   const qChats = query(
     collection(db, 'chats'),
-    where('users', 'array-contains', state.user.uid)
+    where('users', 'array-contains', state.user.uid),
+    limit(100)
   );
   const u7 = onSnapshot(qChats, (snap) => {
     state.chats = snap.docs
@@ -155,7 +159,7 @@ function subscribeAll() {
     render();
   });
 
-  const u8 = onSnapshot(collection(db, 'admin_commissions'), (snap) => {
+  const u8 = onSnapshot(query(collection(db, 'admin_commissions'), limit(maxDocs)), (snap) => {
     state.commissions = snap.docs
       .map((d) => ({ id: d.id, ...d.data() }))
       .sort((a, b) => (b.createdAt?.seconds || 0) - (a.createdAt?.seconds || 0));
@@ -179,7 +183,7 @@ function subscribeAll() {
     render();
   });
 
-  const u10 = onSnapshot(collection(db, 'payout_requests'), (snap) => {
+  const u10 = onSnapshot(query(collection(db, 'payout_requests'), limit(maxDocs)), (snap) => {
     state.payouts = snap.docs
       .map((d) => ({ id: d.id, ...d.data() }))
       .sort((a, b) => (b.createdAt?.seconds || 0) - (a.createdAt?.seconds || 0));
@@ -203,7 +207,8 @@ function openChat(chatId) {
 
   const qMsgs = query(
     collection(db, 'chats', chatId, 'messages'),
-    orderBy('timestamp', 'asc')
+    orderBy('timestamp', 'asc'),
+    limit(300)
   );
   state.chatMsgUnsub = onSnapshot(qMsgs, (snap) => {
     state.messages = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
@@ -1709,8 +1714,12 @@ function renderDashboard() {
       <div class="main">
         <header class="topbar">
           <h1>${titles[state.tab]}</h1>
-          <div style="font-size:12.5px;color:var(--muted);">
-            Signed in as <strong>${esc(state.profile?.name || state.user.email)}</strong>
+          <div class="topbar-actions" style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+            <span class="badge badge-neutral" title="Protects browser memory at high scale">Cap: ${state.dataLimit}/tab</span>
+            <button class="btn btn-outline btn-sm" id="load-more-admin-data">+250 Rows</button>
+            <div style="font-size:12.5px;color:var(--muted);">
+              Signed in as <strong>${esc(state.profile?.name || state.user.email)}</strong>
+            </div>
           </div>
         </header>
         <main class="content">${bodyHtml}</main>
@@ -1720,6 +1729,15 @@ function renderDashboard() {
   `;
 
   document.getElementById('logout-btn').onclick = () => signOut(auth);
+
+  const loadMoreAdminBtn = document.getElementById('load-more-admin-data');
+  if (loadMoreAdminBtn) {
+    loadMoreAdminBtn.onclick = () => {
+      state.dataLimit = Math.min((state.dataLimit || 250) + 250, 2000);
+      subscribeAll();
+      showToast(`Query cap expanded to ${state.dataLimit} records per tab.`);
+    };
+  }
 
   document.querySelectorAll('[data-tab]').forEach((el) => {
     el.onclick = () => {
