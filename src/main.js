@@ -56,6 +56,15 @@ const state = {
   services: [],
   categories: [],
   promos: [],
+  mobileConfig: {
+    minVersion: '1.0.0',
+    latestVersion: '1.0.0',
+    forceUpdate: false,
+    maintenanceMode: false,
+    maintenanceMessage: '',
+    paymentMode: 'sandbox',
+    mediaStorageMode: 'firestore_base64',
+  },
   users: [],
   bookings: [],
   transactions: [],
@@ -220,7 +229,14 @@ function subscribeAll() {
     render();
   });
 
-  state.unsubscribers.push(u1, u2, u3, u4, u5, u6, u7, u8, u9, u10, u11, u12);
+  const u13 = onSnapshot(doc(db, 'app_config', 'mobile'), (snap) => {
+    if (snap.exists()) {
+      state.mobileConfig = { ...state.mobileConfig, ...snap.data() };
+      render();
+    }
+  });
+
+  state.unsubscribers.push(u1, u2, u3, u4, u5, u6, u7, u8, u9, u10, u11, u12, u13);
 }
 
 function openChat(chatId) {
@@ -613,6 +629,28 @@ async function deletePromoCode(promoId) {
     showToast(`Promo ${promoId} deleted.`);
   } catch (err) {
     showToast(err.message || 'Failed to delete promo.', 'error');
+  }
+}
+
+async function saveMobileAppConfig(payload) {
+  try {
+    await setDoc(
+      doc(db, 'app_config', 'mobile'),
+      {
+        minVersion: String(payload.minVersion || '1.0.0').trim(),
+        latestVersion: String(payload.latestVersion || '1.0.0').trim(),
+        forceUpdate: Boolean(payload.forceUpdate),
+        maintenanceMode: Boolean(payload.maintenanceMode),
+        maintenanceMessage: String(payload.maintenanceMessage || '').trim(),
+        paymentMode: payload.paymentMode === 'live_webhook' ? 'live_webhook' : 'sandbox',
+        mediaStorageMode: payload.mediaStorageMode === 'firebase_storage' ? 'firebase_storage' : 'firestore_base64',
+        updatedAt: serverTimestamp(),
+      },
+      { merge: true }
+    );
+    showToast('Platform Release & Ops config synced to Firestore!');
+  } catch (err) {
+    showToast(err.message || 'Failed to save platform config.', 'error');
   }
 }
 
@@ -1746,6 +1784,82 @@ function renderPromosTab() {
   `;
 }
 
+function renderPlatformOpsTab() {
+  const cfg = state.mobileConfig || {};
+  return `
+    <div class="panel">
+      <div class="toolbar">
+        <h3>Mobile Release Gate, Maintenance & Payment Infrastructure</h3>
+        <span class="badge ${cfg.maintenanceMode ? 'badge-rejected' : 'badge-approved'}">
+          ${cfg.maintenanceMode ? 'Maintenance Active' : 'Platform Live'}
+        </span>
+      </div>
+      <form id="platform-ops-form" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px;">
+        <div class="field" style="margin:0;">
+          <label>Min Supported App Version</label>
+          <input class="input" id="ops-min-version" value="${esc(cfg.minVersion || '1.0.0')}" placeholder="1.0.0" required />
+        </div>
+        <div class="field" style="margin:0;">
+          <label>Latest App Version</label>
+          <input class="input" id="ops-latest-version" value="${esc(cfg.latestVersion || '1.0.0')}" placeholder="1.0.0" required />
+        </div>
+        <div class="field" style="margin:0;">
+          <label>Payment Gateway Mode</label>
+          <select class="input" id="ops-payment-mode">
+            <option value="sandbox" ${cfg.paymentMode !== 'live_webhook' ? 'selected' : ''}>Sandbox / Format Verification</option>
+            <option value="live_webhook" ${cfg.paymentMode === 'live_webhook' ? 'selected' : ''}>Live Merchant Webhook (Functions)</option>
+          </select>
+        </div>
+        <div class="field" style="margin:0;">
+          <label>Media Storage Mode</label>
+          <select class="input" id="ops-media-mode">
+            <option value="firestore_base64" ${cfg.mediaStorageMode !== 'firebase_storage' ? 'selected' : ''}>Firestore Bounded Base64 (Free Spark)</option>
+            <option value="firebase_storage" ${cfg.mediaStorageMode === 'firebase_storage' ? 'selected' : ''}>Firebase Storage CDN (Blaze)</option>
+          </select>
+        </div>
+        <div class="field" style="margin:0;grid-column:1 / -1;">
+          <label>Banner / Maintenance / Force-Update Notice</label>
+          <input class="input" id="ops-message" value="${esc(cfg.maintenanceMessage || '')}" placeholder="Shown inside SplashScreen gate when Force Update or Maintenance is active" />
+        </div>
+        <div style="grid-column:1 / -1;display:flex;flex-wrap:wrap;align-items:center;gap:18px;">
+          <label style="display:flex;align-items:center;gap:6px;font-size:13px;cursor:pointer;">
+            <input type="checkbox" id="ops-force-update" ${cfg.forceUpdate ? 'checked' : ''} />
+            Enforce Minimum Version Gate
+          </label>
+          <label style="display:flex;align-items:center;gap:6px;font-size:13px;cursor:pointer;">
+            <input type="checkbox" id="ops-maintenance" ${cfg.maintenanceMode ? 'checked' : ''} />
+            Enable Maintenance Lock
+          </label>
+          <button class="btn btn-primary" type="submit">Save & Publish Config</button>
+        </div>
+      </form>
+    </div>
+
+    <div class="panel">
+      <h3 style="margin-bottom:10px;">Cloud Functions & Infrastructure Modules Status</h3>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Infrastructure Module</th>
+              <th>Implementation Artifact</th>
+              <th>Activation Requirement</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr><td><strong>Admin JWT Custom Claims</strong></td><td><code>functions/index.js → syncAdminCustomClaim</code></td><td><span class="badge badge-approved">Deploy Functions</span></td></tr>
+            <tr><td><strong>FCM Push Dispatch Trigger</strong></td><td><code>functions/index.js → onNotificationCreated</code></td><td><span class="badge badge-approved">Deploy Functions + FCM Key</span></td></tr>
+            <tr><td><strong>500K Search Token Indexer</strong></td><td><code>functions/index.js → onServiceWriteIndex</code></td><td><span class="badge badge-approved">Deploy Functions</span></td></tr>
+            <tr><td><strong>Server 90/10 Ledger Audit</strong></td><td><code>functions/index.js → onTransactionCreated</code></td><td><span class="badge badge-approved">Deploy Functions</span></td></tr>
+            <tr><td><strong>Merchant Webhook HMAC</strong></td><td><code>functions/index.js → paymentWebhook</code></td><td><span class="badge badge-pending">Set PAYMENT_WEBHOOK_SECRET</span></td></tr>
+            <tr><td><strong>App Check Referral Callable</strong></td><td><code>functions/index.js → claimReferralBonus</code></td><td><span class="badge badge-pending">Enable Play Integrity</span></td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  `;
+}
+
 function renderChatMessageHtml(m) {
   const isMine = m.senderId === state.user.uid;
   const imgSrc = m.mediaBase64 ? getServiceImageSrc({ image_base64: m.mediaBase64 }) : '';
@@ -2033,6 +2147,7 @@ function renderDashboard() {
     ['feedbacks', 'Feedbacks', ''],
     ['complaints', 'Complaints', openComplaintsCount || ''],
     ['chats', 'Admin Chat', unreadChats || ''],
+    ['ops', 'Platform Ops', state.mobileConfig?.maintenanceMode ? '!' : ''],
   ];
 
   const titles = {
@@ -2048,6 +2163,7 @@ function renderDashboard() {
     feedbacks: 'Customer Feedbacks',
     complaints: 'Disputes & Complaints',
     chats: 'Support & Provider Inbox',
+    ops: 'Platform Release & Infrastructure Ops',
   };
 
   let bodyHtml = '';
@@ -2065,6 +2181,7 @@ function renderDashboard() {
   else if (state.tab === 'feedbacks') bodyHtml = renderFeedbacksTab();
   else if (state.tab === 'complaints') bodyHtml = renderComplaintsTab();
   else if (state.tab === 'chats') bodyHtml = renderChatsTab();
+  else if (state.tab === 'ops') bodyHtml = renderPlatformOpsTab();
 
   root.innerHTML = `
     <div class="layout">
@@ -2359,6 +2476,22 @@ function renderDashboard() {
   document.querySelectorAll('[data-delete-promo]').forEach((el) => {
     el.onclick = () => deletePromoCode(el.dataset.deletePromo);
   });
+
+  const opsForm = document.getElementById('platform-ops-form');
+  if (opsForm) {
+    opsForm.onsubmit = async (e) => {
+      e.preventDefault();
+      await saveMobileAppConfig({
+        minVersion: document.getElementById('ops-min-version')?.value || '1.0.0',
+        latestVersion: document.getElementById('ops-latest-version')?.value || '1.0.0',
+        forceUpdate: document.getElementById('ops-force-update')?.checked || false,
+        maintenanceMode: document.getElementById('ops-maintenance')?.checked || false,
+        maintenanceMessage: document.getElementById('ops-message')?.value || '',
+        paymentMode: document.getElementById('ops-payment-mode')?.value || 'sandbox',
+        mediaStorageMode: document.getElementById('ops-media-mode')?.value || 'firestore_base64',
+      });
+    };
+  }
   const confirmDeleteBtn = document.getElementById('confirm-delete-btn');
   if (confirmDeleteBtn) {
     confirmDeleteBtn.onclick = () => removeService(state.confirmDeleteId);
