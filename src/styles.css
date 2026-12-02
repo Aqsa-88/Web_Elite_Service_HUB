@@ -715,7 +715,11 @@ th {
   .topbar-actions {
     width: 100%;
     display: flex;
-    justify-content: space-between;
+    justify-content: flex-start;
+    gap: 6px !important;
+  }
+  .admin-signed-in {
+    display: none;
   }
   .toolbar {
     flex-direction: column;

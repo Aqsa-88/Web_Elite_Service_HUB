@@ -2283,7 +2283,7 @@ function renderDashboard() {
             <button class="btn btn-outline btn-sm" id="load-more-admin-data">+250 Rows</button>
             <button class="btn btn-outline btn-sm" id="toggle-admin-lang" title="Toggle English / Urdu">${state.lang === 'ur' ? 'EN' : 'اردو'}</button>
             <button class="btn btn-outline btn-sm" id="toggle-admin-theme" title="Toggle Dark/Light Theme">${state.theme === 'dark' ? '☀️ Light' : '🌙 Dark'}</button>
-            <div style="font-size:12.5px;color:var(--muted);">
+            <div class="admin-signed-in" style="font-size:12.5px;color:var(--muted);">
               Signed in as <strong>${esc(state.profile?.name || state.user.email)}</strong>
             </div>
           </div>
