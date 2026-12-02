@@ -2168,7 +2168,15 @@ function renderDashboard() {
 
   let bodyHtml = '';
   if (state.loadingData) {
-    bodyHtml = '<div class="panel" style="text-align:center;color:var(--muted);">Loading Firebase data...</div>';
+    bodyHtml = `
+      <div class="skeleton-grid">
+        <div class="skeleton-box"></div>
+        <div class="skeleton-box"></div>
+        <div class="skeleton-box"></div>
+        <div class="skeleton-box"></div>
+      </div>
+      <div class="skeleton-box" style="height:240px;"></div>
+    `;
   } else if (state.tab === 'overview') bodyHtml = renderOverview();
   else if (state.tab === 'wallet') bodyHtml = renderWalletTab();
   else if (state.tab === 'payouts') bodyHtml = renderPayoutsTab();
@@ -2208,6 +2216,7 @@ function renderDashboard() {
         <header class="topbar">
           <h1>${titles[state.tab]}</h1>
           <div class="topbar-actions" style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+            <span class="live-pill" title="Real-time Firestore sync active"><span class="pulse-dot"></span>Live Sync</span>
             <span class="badge badge-neutral" title="Protects browser memory at high scale">Cap: ${state.dataLimit}/tab</span>
             <button class="btn btn-outline btn-sm" id="load-more-admin-data">+250 Rows</button>
             <button class="btn btn-outline btn-sm" id="toggle-admin-theme" title="Toggle Dark/Light Theme">${state.theme === 'dark' ? '☀️ Light' : '🌙 Dark'}</button>
