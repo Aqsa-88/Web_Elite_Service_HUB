@@ -190,30 +190,36 @@ function subscribeAll() {
   state.loadingData = true;
   const maxDocs = state.dataLimit || 250;
 
+  const onSyncError = (label) => (err) => {
+    state.loadingData = false;
+    showToast(`${label} sync error: ${err?.message || 'Permission or network issue'}`, 'error');
+    render();
+  };
+
   const u1 = onSnapshot(query(collection(db, 'Services'), limit(maxDocs)), (snap) => {
     state.services = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
     state.loadingData = false;
     render();
-  });
+  }, onSyncError('Services'));
 
   const u2 = onSnapshot(query(collection(db, 'users'), limit(maxDocs)), (snap) => {
     state.users = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
     render();
-  });
+  }, onSyncError('Users'));
 
   const u3 = onSnapshot(query(collection(db, 'bookings'), limit(maxDocs)), (snap) => {
     state.bookings = snap.docs
       .map((d) => ({ id: d.id, ...d.data() }))
       .sort((a, b) => (b.timestamp?.seconds || 0) - (a.timestamp?.seconds || 0));
     render();
-  });
+  }, onSyncError('Bookings'));
 
   const u4 = onSnapshot(query(collection(db, 'transactions'), limit(maxDocs)), (snap) => {
     state.transactions = snap.docs
       .map((d) => ({ id: d.id, ...d.data() }))
       .sort((a, b) => (b.timestamp?.seconds || 0) - (a.timestamp?.seconds || 0));
     render();
-  });
+  }, onSyncError('Transactions'));
 
   const u5 = onSnapshot(query(collection(db, 'feedbacks'), limit(maxDocs)), (snap) => {
     state.feedbacks = snap.docs
@@ -813,10 +819,13 @@ function getUserName(uid) {
 function statusBadge(status) {
   const s = String(status || 'Pending');
   const lower = s.toLowerCase();
-  if (lower === 'approved' || lower === 'active' || lower === 'completed') {
+  if (lower === 'approved' || lower === 'active' || lower === 'completed' || lower === 'paid' || lower === 'verified' || lower === 'credited') {
     return `<span class="badge badge-approved">${esc(s)}</span>`;
   }
-  if (lower === 'rejected' || lower === 'cancelled') {
+  if (lower === 'refunded') {
+    return `<span class="badge badge-refunded">${esc(s)}</span>`;
+  }
+  if (lower === 'rejected' || lower === 'cancelled' || lower === 'unpaid' || lower === 'failed' || lower === 'refund requested') {
     return `<span class="badge badge-rejected">${esc(s)}</span>`;
   }
   return `<span class="badge badge-pending">${esc(s)}</span>`;
@@ -1287,7 +1296,12 @@ function renderBookingsTab() {
                 <td>${esc(getUserName(b.providerId))}</td>
                 <td>${esc(b.scheduledDate ? `${b.scheduledDate} ${b.scheduledTime || ''}` : '-')}</td>
                 <td>PKR ${esc(b.price || '0')}</td>
-                <td>${statusBadge(b.bookingStatus || 'Pending')}</td>
+                <td>
+                  <div style="display:flex;flex-direction:column;gap:4px;align-items:flex-start;">
+                    ${statusBadge(b.bookingStatus || 'Pending')}
+                    ${statusBadge(b.paymentStatus || ((b.bookingStatus === 'Active' || b.bookingStatus === 'Completed') ? 'Paid' : 'Unpaid'))}
+                  </div>
+                </td>
                 <td>
                   <select class="input" style="width:140px;padding:6px 8px;" data-booking-status="${esc(b.id)}">
                     ${['Pending', 'Confirmed', 'Active', 'Completed', 'Cancelled', 'Refunded']
