@@ -1083,7 +1083,9 @@ function renderServicesTab() {
       !q ||
       String(s.title || '').toLowerCase().includes(q) ||
       String(s.category_id || '').toLowerCase().includes(q) ||
-      String(s.location || '').toLowerCase().includes(q);
+      String(s.location || '').toLowerCase().includes(q) ||
+      (Array.isArray(s.searchKeywords) &&
+        s.searchKeywords.some((kw) => String(kw).toLowerCase().includes(q)));
     return matchesStatus && matchesSearch;
   });
 
