@@ -44,6 +44,7 @@ const state = {
   authBusy: false,
   dataLimit: 250,
   theme: (typeof localStorage !== 'undefined' && localStorage.getItem('admin_theme')) || 'light',
+  lang: (typeof localStorage !== 'undefined' && localStorage.getItem('admin_lang')) || 'en',
   tab: 'overview', // overview | wallet | payouts | categories | promos | services | users | bookings | transactions | feedbacks | complaints | chats
   serviceFilter: 'all', // all | Pending | Approved | Rejected
   userRoleFilter: 'all',
@@ -101,6 +102,65 @@ function applyTheme(theme) {
 }
 
 applyTheme(state.theme);
+
+const ADMIN_URDU = {
+  'Overview': 'جائزہ',
+  'Admin Overview': 'ایڈمن جائزہ',
+  'Admin Wallet': 'ایڈمن والٹ',
+  'Admin Default Wallet & 10% Commissions': 'ایڈمن والٹ اور 10% کمیشن',
+  'Payouts': 'ادائیگیاں',
+  'Provider Payout Withdrawals': 'فراہم کنندہ کی ادائیگیاں',
+  'Categories': 'کیٹیگریز',
+  'Admin-Managed Service Categories': 'ایڈمن سروس کیٹیگریز',
+  'Promo Codes': 'پرومو کوڈز',
+  'Admin-Managed Promo Codes': 'ایڈمن پرومو کوڈز',
+  'Services': 'سروسز',
+  'Service Approvals & Listings': 'سروس کی منظوری اور فہرست',
+  'Users': 'صارفین',
+  'Users Directory': 'صارفین کی فہرست',
+  'Bookings': 'بکنگز',
+  'Bookings Management': 'بکنگ مینجمنٹ',
+  'Transactions': 'لین دین',
+  'Transaction History': 'لین دین کی تاریخ',
+  'Feedbacks': 'جائزے',
+  'Customer Feedbacks': 'صارفین کے جائزے',
+  'Complaints': 'شکایات',
+  'Disputes & Complaints': 'تنازعات اور شکایات',
+  'Admin Chat': 'ایڈمن چیٹ',
+  'Support & Provider Inbox': 'سپورٹ اور ان باکس',
+  'Platform Ops': 'پلیٹ فارم سیٹنگز',
+  'Platform Release & Infrastructure Ops': 'ایپ ریلیز اور سسٹم کنٹرول',
+  'Elite Services Hub': 'ایلیٹ سروسز ہب',
+  'Admin Control Panel': 'ایڈمن کنٹرول پینل',
+  'Logout': 'لاگ آؤٹ',
+  'Live Sync': 'لائیو سنک',
+  'Manage Admin Wallet': 'والٹ مینج کریں',
+  'Total Services': 'کل سروسز',
+  'Pending Approvals': 'زیر التواء منظوری',
+  'Approved Services': 'منظور شدہ سروسز',
+  'Customers / Providers': 'صارفین / ماہرین',
+  'Total Bookings': 'کل بکنگز',
+  'Category Distribution': 'کیٹیگری تقسیم',
+};
+
+function tr(label) {
+  if (state.lang !== 'ur') return label;
+  return ADMIN_URDU[label] || label;
+}
+
+function applyLanguage(lang) {
+  const next = lang === 'ur' ? 'ur' : 'en';
+  state.lang = next;
+  if (typeof document !== 'undefined') {
+    document.documentElement.dir = next === 'ur' ? 'rtl' : 'ltr';
+    document.documentElement.lang = next;
+  }
+  if (typeof localStorage !== 'undefined') {
+    localStorage.setItem('admin_lang', next);
+  }
+}
+
+applyLanguage(state.lang);
 
 function showToast(message, type = 'success') {
   const id = Date.now() + Math.random();
@@ -850,33 +910,33 @@ function renderOverview() {
         </div>
       </div>
       <div style="display:flex;gap:10px;align-items:center;">
-        <button class="btn" style="background:#fff;color:var(--teal);" data-goto-tab="wallet">Manage Admin Wallet</button>
+        <button class="btn" style="background:#fff;color:var(--teal);" data-goto-tab="wallet">${tr('Manage Admin Wallet')}</button>
       </div>
     </div>
 
     <div class="stats-grid">
       <div class="stat-card">
-        <div class="stat-label">Total Services</div>
+        <div class="stat-label">${tr('Total Services')}</div>
         <div class="stat-value" data-countup="${state.services.length}">${state.services.length}</div>
       </div>
       <div class="stat-card">
-        <div class="stat-label">Pending Approvals</div>
+        <div class="stat-label">${tr('Pending Approvals')}</div>
         <div class="stat-value" data-countup="${pending.length}">${pending.length}</div>
       </div>
       <div class="stat-card">
-        <div class="stat-label">Approved Services</div>
+        <div class="stat-label">${tr('Approved Services')}</div>
         <div class="stat-value" data-countup="${approved.length}">${approved.length}</div>
       </div>
       <div class="stat-card">
-        <div class="stat-label">Customers / Providers</div>
+        <div class="stat-label">${tr('Customers / Providers')}</div>
         <div class="stat-value">${customers.length} / ${providers.length}</div>
       </div>
       <div class="stat-card">
-        <div class="stat-label">Total Bookings</div>
+        <div class="stat-label">${tr('Total Bookings')}</div>
         <div class="stat-value" data-countup="${state.bookings.length}">${state.bookings.length}</div>
       </div>
       <div class="stat-card">
-        <div class="stat-label">Feedbacks</div>
+        <div class="stat-label">${tr('Feedbacks')}</div>
         <div class="stat-value" data-countup="${state.feedbacks.length}">${state.feedbacks.length}</div>
       </div>
     </div>
@@ -2195,30 +2255,31 @@ function renderDashboard() {
     <div class="layout">
       <aside class="sidebar">
         <div class="sidebar-brand">
-          <h2>Elite Services Hub</h2>
-          <span>Admin Control Panel</span>
+          <h2>${tr('Elite Services Hub')}</h2>
+          <span>${tr('Admin Control Panel')}</span>
         </div>
         <div class="nav-list">
           ${navItems
       .map(
         ([id, label, badge]) => `
             <button class="nav-item ${state.tab === id ? 'active' : ''}" data-tab="${id}">
-              <span>${label}</span>
+              <span>${tr(label)}</span>
               ${badge !== '' ? `<span class="pill">${badge}</span>` : ''}
             </button>
           `
       )
       .join('')}
         </div>
-        <button class="btn btn-sidebar-logout w-full" id="logout-btn">Logout</button>
+        <button class="btn btn-sidebar-logout w-full" id="logout-btn">${tr('Logout')}</button>
       </aside>
       <div class="main">
         <header class="topbar">
-          <h1>${titles[state.tab]}</h1>
+          <h1>${tr(titles[state.tab])}</h1>
           <div class="topbar-actions" style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
-            <span class="live-pill" title="Real-time Firestore sync active"><span class="pulse-dot"></span>Live Sync</span>
+            <span class="live-pill" title="Real-time Firestore sync active"><span class="pulse-dot"></span>${tr('Live Sync')}</span>
             <span class="badge badge-neutral" title="Protects browser memory at high scale">Cap: ${state.dataLimit}/tab</span>
             <button class="btn btn-outline btn-sm" id="load-more-admin-data">+250 Rows</button>
+            <button class="btn btn-outline btn-sm" id="toggle-admin-lang" title="Toggle English / Urdu">${state.lang === 'ur' ? 'EN' : 'اردو'}</button>
             <button class="btn btn-outline btn-sm" id="toggle-admin-theme" title="Toggle Dark/Light Theme">${state.theme === 'dark' ? '☀️ Light' : '🌙 Dark'}</button>
             <div style="font-size:12.5px;color:var(--muted);">
               Signed in as <strong>${esc(state.profile?.name || state.user.email)}</strong>
@@ -2239,6 +2300,14 @@ function renderDashboard() {
       state.dataLimit = Math.min((state.dataLimit || 250) + 250, 2000);
       subscribeAll();
       showToast(`Query cap expanded to ${state.dataLimit} records per tab.`);
+    };
+  }
+
+  const toggleLangBtn = document.getElementById('toggle-admin-lang');
+  if (toggleLangBtn) {
+    toggleLangBtn.onclick = () => {
+      applyLanguage(state.lang === 'ur' ? 'en' : 'ur');
+      render();
     };
   }
 
