@@ -423,6 +423,26 @@ async function updateBookingStatus(bookingId, status) {
     }
     if (status === 'Refunded') {
       await markBookingTransactionsAndCommissionRefunded(bookingId);
+      if (b?.userId) {
+        const qExisting = query(collection(db, 'transactions'), where('bookingId', '==', bookingId));
+        const txSnap = await getDocs(qExisting);
+        const alreadyLogged = txSnap.docs.some((d) =>
+          String(d.data()?.title || '').toLowerCase().startsWith('refund issued:')
+        );
+        if (!alreadyLogged) {
+          await addDoc(collection(db, 'transactions'), {
+            userId: b.userId,
+            providerId: b.providerId || '',
+            bookingId,
+            title: `Refund Issued: ${b.title || 'Booking'}`,
+            amount: String(b.price || '0'),
+            providerEarning: 0,
+            paymentMethod: 'Admin Refund',
+            status: 'Refunded',
+            timestamp: serverTimestamp(),
+          });
+        }
+      }
     }
     if (b?.userId) {
       await sendAdminNotification(
