@@ -844,7 +844,7 @@ function renderOverview() {
     <div class="wallet-hero">
       <div>
         <div style="font-size:12px;opacity:0.86;font-weight:500;">Admin Default Account • 10% Commission + Ad Boosts</div>
-        <div style="font-size:30px;font-weight:700;letter-spacing:-0.4px;margin:2px 0;">PKR ${esc(walletMetrics.netWalletBalance.toLocaleString())}</div>
+        <div style="font-size:30px;font-weight:700;letter-spacing:-0.4px;margin:2px 0;" data-countup="${Math.round(walletMetrics.netWalletBalance)}" data-prefix="PKR ">PKR ${esc(walletMetrics.netWalletBalance.toLocaleString())}</div>
         <div style="font-size:12.5px;opacity:0.9;">
           10% Commissions: PKR ${esc(walletMetrics.commissionEarned.toLocaleString())} • Ad Boosts: PKR ${esc(walletMetrics.boostRevenue.toLocaleString())}
         </div>
@@ -857,15 +857,15 @@ function renderOverview() {
     <div class="stats-grid">
       <div class="stat-card">
         <div class="stat-label">Total Services</div>
-        <div class="stat-value">${state.services.length}</div>
+        <div class="stat-value" data-countup="${state.services.length}">${state.services.length}</div>
       </div>
       <div class="stat-card">
         <div class="stat-label">Pending Approvals</div>
-        <div class="stat-value">${pending.length}</div>
+        <div class="stat-value" data-countup="${pending.length}">${pending.length}</div>
       </div>
       <div class="stat-card">
         <div class="stat-label">Approved Services</div>
-        <div class="stat-value">${approved.length}</div>
+        <div class="stat-value" data-countup="${approved.length}">${approved.length}</div>
       </div>
       <div class="stat-card">
         <div class="stat-label">Customers / Providers</div>
@@ -873,11 +873,11 @@ function renderOverview() {
       </div>
       <div class="stat-card">
         <div class="stat-label">Total Bookings</div>
-        <div class="stat-value">${state.bookings.length}</div>
+        <div class="stat-value" data-countup="${state.bookings.length}">${state.bookings.length}</div>
       </div>
       <div class="stat-card">
         <div class="stat-label">Feedbacks</div>
-        <div class="stat-value">${state.feedbacks.length}</div>
+        <div class="stat-value" data-countup="${state.feedbacks.length}">${state.feedbacks.length}</div>
       </div>
     </div>
 
@@ -2656,6 +2656,33 @@ function renderDashboard() {
       await sendChatMessage(txt);
     };
   }
+
+  animateKpiCounters();
+}
+
+let lastCounterAnimSignature = '';
+function animateKpiCounters() {
+  if (typeof requestAnimationFrame !== 'function') return;
+  const nodes = Array.from(document.querySelectorAll('[data-countup]'));
+  if (nodes.length === 0) return;
+  const sig = `${state.tab}:${nodes.map((n) => n.dataset.countup).join(',')}`;
+  if (sig === lastCounterAnimSignature) return;
+  lastCounterAnimSignature = sig;
+
+  nodes.forEach((el) => {
+    const target = Number(el.dataset.countup || 0);
+    const prefix = el.dataset.prefix || '';
+    if (!Number.isFinite(target) || target <= 0) return;
+    const start = performance.now();
+    const duration = 420;
+    const tick = (now) => {
+      const progress = Math.min(1, (now - start) / duration);
+      const eased = 1 - Math.pow(1 - progress, 3);
+      el.textContent = `${prefix}${Math.round(target * eased).toLocaleString()}`;
+      if (progress < 1) requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+  });
 }
 
 function render() {

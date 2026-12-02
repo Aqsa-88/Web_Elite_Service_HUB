@@ -650,6 +650,7 @@ th {
   font-weight: 500;
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.18);
   background: var(--teal-dark);
+  animation: fadeSlideUp 0.24s ease-out both;
 }
 
 .toast.error {
