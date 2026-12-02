@@ -43,7 +43,8 @@ const state = {
   authSuccess: '',
   authBusy: false,
   dataLimit: 250,
-  tab: 'overview', // overview | wallet | payouts | services | users | bookings | transactions | feedbacks | complaints | chats
+  theme: (typeof localStorage !== 'undefined' && localStorage.getItem('admin_theme')) || 'light',
+  tab: 'overview', // overview | wallet | payouts | categories | promos | services | users | bookings | transactions | feedbacks | complaints | chats
   serviceFilter: 'all', // all | Pending | Approved | Rejected
   userRoleFilter: 'all',
   bookingFilter: 'all',
@@ -54,6 +55,7 @@ const state = {
   search: '',
   services: [],
   categories: [],
+  promos: [],
   users: [],
   bookings: [],
   transactions: [],
@@ -77,6 +79,19 @@ const state = {
   chatMsgUnsub: null,
   profileUnsub: null,
 };
+
+function applyTheme(theme) {
+  const next = theme === 'dark' ? 'dark' : 'light';
+  state.theme = next;
+  if (typeof document !== 'undefined') {
+    document.documentElement.dataset.theme = next;
+  }
+  if (typeof localStorage !== 'undefined') {
+    localStorage.setItem('admin_theme', next);
+  }
+}
+
+applyTheme(state.theme);
 
 function showToast(message, type = 'success') {
   const id = Date.now() + Math.random();
@@ -198,7 +213,14 @@ function subscribeAll() {
     render();
   });
 
-  state.unsubscribers.push(u1, u2, u3, u4, u5, u6, u7, u8, u9, u10, u11);
+  const u12 = onSnapshot(query(collection(db, 'promo_codes'), limit(100)), (snap) => {
+    state.promos = snap.docs
+      .map((d) => ({ id: d.id, ...d.data() }))
+      .sort((a, b) => String(a.code || a.id).localeCompare(String(b.code || b.id)));
+    render();
+  });
+
+  state.unsubscribers.push(u1, u2, u3, u4, u5, u6, u7, u8, u9, u10, u11, u12);
 }
 
 function openChat(chatId) {
@@ -522,6 +544,75 @@ async function deleteCategory(categoryId) {
     showToast('Category deleted.');
   } catch (err) {
     showToast(err.message || 'Failed to delete category.', 'error');
+  }
+}
+
+async function createPromoCode({ code, discountType, discountValue, firstOrderOnly, description }) {
+  const cleanCode = String(code || '').trim().toUpperCase();
+  const numVal = Number(discountValue);
+  if (!cleanCode || !/^[A-Z0-9_-]{3,24}$/.test(cleanCode)) {
+    showToast('Enter a valid promo code (3-24 uppercase letters/numbers).', 'error');
+    return;
+  }
+  if (!Number.isFinite(numVal) || numVal <= 0) {
+    showToast('Discount value must be greater than 0.', 'error');
+    return;
+  }
+  if (discountType === 'percent' && numVal > 80) {
+    showToast('Percentage discount cannot exceed 80%.', 'error');
+    return;
+  }
+  try {
+    await setDoc(doc(db, 'promo_codes', cleanCode), {
+      code: cleanCode,
+      discountType: discountType === 'flat' ? 'flat' : 'percent',
+      discountValue: numVal,
+      firstOrderOnly: Boolean(firstOrderOnly),
+      description: String(description || '').trim(),
+      isActive: true,
+      createdAt: serverTimestamp(),
+    });
+    showToast(`Promo "${cleanCode}" saved & live in app!`);
+  } catch (err) {
+    showToast(err.message || 'Failed to save promo code.', 'error');
+  }
+}
+
+async function seedDefaultPromos() {
+  const defaults = [
+    { code: 'ELITE10', discountType: 'percent', discountValue: 10, firstOrderOnly: false, description: '10% off on any service' },
+    { code: 'SAVE200', discountType: 'flat', discountValue: 200, firstOrderOnly: false, description: 'Flat PKR 200 discount' },
+    { code: 'WELCOME10', discountType: 'percent', discountValue: 10, firstOrderOnly: true, description: '10% off for first-time customers' },
+  ];
+  try {
+    for (const p of defaults) {
+      await setDoc(
+        doc(db, 'promo_codes', p.code),
+        { ...p, isActive: true, createdAt: serverTimestamp() },
+        { merge: true }
+      );
+    }
+    showToast('Default promo codes synced to Firestore!');
+  } catch (err) {
+    showToast(err.message || 'Failed to seed promo codes.', 'error');
+  }
+}
+
+async function togglePromoActive(promoId, nextActive) {
+  try {
+    await updateDoc(doc(db, 'promo_codes', promoId), { isActive: nextActive });
+    showToast(nextActive ? `Promo ${promoId} activated.` : `Promo ${promoId} paused.`);
+  } catch (err) {
+    showToast(err.message || 'Failed to update promo.', 'error');
+  }
+}
+
+async function deletePromoCode(promoId) {
+  try {
+    await deleteDoc(doc(db, 'promo_codes', promoId));
+    showToast(`Promo ${promoId} deleted.`);
+  } catch (err) {
+    showToast(err.message || 'Failed to delete promo.', 'error');
   }
 }
 
@@ -1565,6 +1656,96 @@ function renderCategoriesTab() {
   `;
 }
 
+function renderPromosTab() {
+  return `
+    <div class="panel">
+      <div class="toolbar">
+        <h3>Create / Update Promo Code (Live in Mobile Checkout)</h3>
+        <button class="btn btn-outline btn-sm" id="seed-promos-btn">Sync Default 3 Promos</button>
+      </div>
+      <form id="promo-form" style="display:grid;grid-template-columns:1fr 0.9fr 0.9fr 1.2fr auto;gap:10px;align-items:end;flex-wrap:wrap;">
+        <div class="field" style="margin:0;">
+          <label>Code</label>
+          <input class="input" id="promo-code-input" placeholder="e.g. SUMMER15" style="text-transform:uppercase;" required />
+        </div>
+        <div class="field" style="margin:0;">
+          <label>Type</label>
+          <select class="input" id="promo-type-input">
+            <option value="percent">Percent (%)</option>
+            <option value="flat">Flat (PKR)</option>
+          </select>
+        </div>
+        <div class="field" style="margin:0;">
+          <label>Discount Value</label>
+          <input class="input" id="promo-value-input" type="number" min="1" placeholder="e.g. 15 or 300" required />
+        </div>
+        <div class="field" style="margin:0;">
+          <label>Description</label>
+          <input class="input" id="promo-desc-input" placeholder="Seasonal offer" />
+        </div>
+        <div style="display:flex;align-items:center;gap:10px;">
+          <label style="display:flex;align-items:center;gap:5px;font-size:12px;cursor:pointer;white-space:nowrap;">
+            <input type="checkbox" id="promo-first-only-input" />
+            1st Order Only
+          </label>
+          <button class="btn btn-primary" type="submit">Save Promo</button>
+        </div>
+      </form>
+    </div>
+
+    <div class="panel">
+      <div class="toolbar">
+        <h3>Platform Promo Codes (${state.promos.length})</h3>
+      </div>
+      ${state.promos.length === 0
+      ? '<p style="color:var(--muted);font-size:13px;">No promo codes yet — click "Sync Default 3 Promos" or create one above.</p>'
+      : `
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Code</th>
+              <th>Discount</th>
+              <th>Rule</th>
+              <th>Description</th>
+              <th>Status</th>
+              <th>Actions</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${state.promos
+        .map((p) => {
+          const code = p.code || p.id;
+          const isFlat = String(p.discountType || '').toLowerCase() === 'flat';
+          const dispVal = isFlat ? `PKR ${p.discountValue || 0}` : `${p.discountValue || 0}%`;
+          return `
+              <tr>
+                <td style="font-weight:700;letter-spacing:0.03em;">${esc(code)}</td>
+                <td><span class="badge badge-approved">${esc(dispVal)}</span></td>
+                <td>${p.firstOrderOnly ? '<span class="badge badge-pending">First Order</span>' : '<span class="badge badge-neutral">All Users</span>'}</td>
+                <td style="color:var(--muted);font-size:12.5px;">${esc(p.description || '-')}</td>
+                <td>${p.isActive !== false ? '<span class="badge badge-approved">Active</span>' : '<span class="badge badge-neutral">Paused</span>'}</td>
+                <td>
+                  <div class="actions-row">
+                    <button class="btn btn-outline btn-sm" data-toggle-promo="${esc(p.id)}" data-next-promo-active="${p.isActive !== false ? '0' : '1'}">
+                      ${p.isActive !== false ? 'Pause' : 'Activate'}
+                    </button>
+                    <button class="btn btn-danger btn-sm" data-delete-promo="${esc(p.id)}">Delete</button>
+                  </div>
+                </td>
+              </tr>
+            `;
+        })
+        .join('')}
+          </tbody>
+        </table>
+      </div>
+      `
+    }
+    </div>
+  `;
+}
+
 function renderChatMessageHtml(m) {
   const isMine = m.senderId === state.user.uid;
   const imgSrc = m.mediaBase64 ? getServiceImageSrc({ image_base64: m.mediaBase64 }) : '';
@@ -1833,6 +2014,7 @@ function renderDashboard() {
     (p) => (p.status || 'Pending').toLowerCase() === 'pending'
   ).length;
   const activeCategoriesCount = state.categories.filter((c) => c.isActive !== false).length;
+  const activePromosCount = state.promos.filter((p) => p.isActive !== false).length;
   const unreadChats = state.chats.reduce(
     (sum, c) => sum + (c.unreadCount?.[state.user.uid] || 0),
     0
@@ -1843,6 +2025,7 @@ function renderDashboard() {
     ['wallet', 'Admin Wallet', '10%'],
     ['payouts', 'Payouts', pendingPayoutsCount || ''],
     ['categories', 'Categories', activeCategoriesCount || ''],
+    ['promos', 'Promo Codes', activePromosCount || ''],
     ['services', 'Services', pendingCount || ''],
     ['users', 'Users', state.users.length || ''],
     ['bookings', 'Bookings', state.bookings.length || ''],
@@ -1857,6 +2040,7 @@ function renderDashboard() {
     wallet: 'Admin Default Wallet & 10% Commissions',
     payouts: 'Provider Payout Withdrawals',
     categories: 'Admin-Managed Service Categories',
+    promos: 'Admin-Managed Promo Codes',
     services: 'Service Approvals & Listings',
     users: 'Users Directory',
     bookings: 'Bookings Management',
@@ -1873,6 +2057,7 @@ function renderDashboard() {
   else if (state.tab === 'wallet') bodyHtml = renderWalletTab();
   else if (state.tab === 'payouts') bodyHtml = renderPayoutsTab();
   else if (state.tab === 'categories') bodyHtml = renderCategoriesTab();
+  else if (state.tab === 'promos') bodyHtml = renderPromosTab();
   else if (state.tab === 'services') bodyHtml = renderServicesTab();
   else if (state.tab === 'users') bodyHtml = renderUsersTab();
   else if (state.tab === 'bookings') bodyHtml = renderBookingsTab();
@@ -1908,6 +2093,7 @@ function renderDashboard() {
           <div class="topbar-actions" style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
             <span class="badge badge-neutral" title="Protects browser memory at high scale">Cap: ${state.dataLimit}/tab</span>
             <button class="btn btn-outline btn-sm" id="load-more-admin-data">+250 Rows</button>
+            <button class="btn btn-outline btn-sm" id="toggle-admin-theme" title="Toggle Dark/Light Theme">${state.theme === 'dark' ? '☀️ Light' : '🌙 Dark'}</button>
             <div style="font-size:12.5px;color:var(--muted);">
               Signed in as <strong>${esc(state.profile?.name || state.user.email)}</strong>
             </div>
@@ -1927,6 +2113,14 @@ function renderDashboard() {
       state.dataLimit = Math.min((state.dataLimit || 250) + 250, 2000);
       subscribeAll();
       showToast(`Query cap expanded to ${state.dataLimit} records per tab.`);
+    };
+  }
+
+  const toggleThemeBtn = document.getElementById('toggle-admin-theme');
+  if (toggleThemeBtn) {
+    toggleThemeBtn.onclick = () => {
+      applyTheme(state.theme === 'dark' ? 'light' : 'dark');
+      render();
     };
   }
 
@@ -2141,6 +2335,29 @@ function renderDashboard() {
   });
   document.querySelectorAll('[data-delete-category]').forEach((el) => {
     el.onclick = () => deleteCategory(el.dataset.deleteCategory);
+  });
+
+  const promoForm = document.getElementById('promo-form');
+  if (promoForm) {
+    promoForm.onsubmit = async (e) => {
+      e.preventDefault();
+      await createPromoCode({
+        code: document.getElementById('promo-code-input')?.value || '',
+        discountType: document.getElementById('promo-type-input')?.value || 'percent',
+        discountValue: document.getElementById('promo-value-input')?.value || '0',
+        description: document.getElementById('promo-desc-input')?.value || '',
+        firstOrderOnly: document.getElementById('promo-first-only-input')?.checked || false,
+      });
+    };
+  }
+  const seedPromosBtn = document.getElementById('seed-promos-btn');
+  if (seedPromosBtn) seedPromosBtn.onclick = seedDefaultPromos;
+  document.querySelectorAll('[data-toggle-promo]').forEach((el) => {
+    el.onclick = () =>
+      togglePromoActive(el.dataset.togglePromo, el.dataset.nextPromoActive === '1');
+  });
+  document.querySelectorAll('[data-delete-promo]').forEach((el) => {
+    el.onclick = () => deletePromoCode(el.dataset.deletePromo);
   });
   const confirmDeleteBtn = document.getElementById('confirm-delete-btn');
   if (confirmDeleteBtn) {

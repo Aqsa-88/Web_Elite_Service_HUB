@@ -738,3 +738,76 @@ th {
     margin: 10px;
   }
 }
+
+/* Dark Theme Overrides (Persisted via localStorage admin_theme) */
+:root[data-theme="dark"] {
+  --teal: #14b8a6;
+  --teal-dark: #0d9488;
+  --teal-deep: #0b3b36;
+  --teal-light: #134e4a;
+  --teal-surface: #0f2928;
+  --bg: #0f172a;
+  --card: #1e293b;
+  --text: #f1f5f9;
+  --muted: #94a3b8;
+  --border: #334155;
+  color-scheme: dark;
+}
+
+:root[data-theme="dark"] body {
+  background: var(--bg);
+  color: var(--text);
+}
+
+:root[data-theme="dark"] .topbar,
+:root[data-theme="dark"] .stat-card,
+:root[data-theme="dark"] .panel,
+:root[data-theme="dark"] .tab-btn,
+:root[data-theme="dark"] .btn-outline,
+:root[data-theme="dark"] .chat-list,
+:root[data-theme="dark"] .chat-item,
+:root[data-theme="dark"] .chat-box,
+:root[data-theme="dark"] .modal-card,
+:root[data-theme="dark"] .auth-card {
+  background: var(--card);
+  color: var(--text);
+}
+
+:root[data-theme="dark"] .input {
+  background: var(--bg);
+  color: var(--text);
+  border-color: var(--border);
+}
+
+:root[data-theme="dark"] .input:focus {
+  background: var(--card);
+}
+
+:root[data-theme="dark"] .tab-btn.active {
+  background: var(--teal-dark);
+  color: #fff;
+  border-color: var(--teal-dark);
+}
+
+:root[data-theme="dark"] .chat-header {
+  background: #172033;
+}
+
+:root[data-theme="dark"] .chat-item.active {
+  background: #134e4a;
+}
+
+:root[data-theme="dark"] .msg.theirs {
+  background: #334155;
+  color: var(--text);
+}
+
+:root[data-theme="dark"] .badge-neutral {
+  background: #334155;
+  color: #e2e8f0;
+}
+
+:root[data-theme="dark"] .nav-item.active {
+  background: #0f172a;
+  color: #5eead4;
+}
