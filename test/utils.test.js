@@ -79,3 +79,35 @@ test('computeOverviewAnalytics aggregates category distribution and booking pipe
   assert.equal(out.bookingBreakdown.completed, 1);
   assert.equal(out.bookingBreakdown.cancelledOrRefunded, 1);
 });
+
+test('computeAdminWalletMetrics keeps 0-fee tips untaxed and deduplicates refunds', () => {
+  const out = computeAdminWalletMetrics(
+    [
+      {
+        title: 'Customer Tip',
+        amount: '500',
+        platformFee: 0,
+        commissionRate: 0,
+        isTip: true,
+        status: 'Completed',
+        bookingId: 'b-tip',
+      },
+      {
+        title: 'AC Repair',
+        amount: '1000',
+        bookingId: 'b-ref',
+        status: 'Refunded',
+      },
+      {
+        title: 'Refund Issued: AC Repair',
+        amount: '1000',
+        bookingId: 'b-ref',
+        status: 'Refunded',
+      },
+    ],
+    []
+  );
+  assert.equal(out.commissionEarned, 0);
+  assert.equal(out.netWalletBalance, 0);
+  assert.equal(out.refundedTotal, 1000);
+});

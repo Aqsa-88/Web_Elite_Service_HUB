@@ -63,11 +63,13 @@ export function computeAdminWalletMetrics(transactions = [], commissions = []) {
 
   // Prefer verified admin_commissions ledger when present, otherwise fall back to transaction rows
   const recordedBookingIds = new Set();
+  const refundedBookingIds = new Set();
   for (const c of commissions) {
     if (c?.bookingId) recordedBookingIds.add(c.bookingId);
     const fee = Number.parseFloat(c?.platformFee ?? 0) || 0;
     const gross = Number.parseFloat(c?.grossAmount ?? 0) || 0;
     if (String(c?.status || '').toLowerCase() === 'refunded') {
+      if (c?.bookingId) refundedBookingIds.add(c.bookingId);
       refundedTotal += fee;
     } else {
       commissionEarned += fee;
@@ -77,22 +79,33 @@ export function computeAdminWalletMetrics(transactions = [], commissions = []) {
 
   for (const t of transactions) {
     const title = String(t?.title || '');
+    const lowerTitle = title.toLowerCase();
     const status = String(t?.status || 'Completed').toLowerCase();
     const numeric = extractNumericPrice(t?.amount);
-    if (title.toLowerCase().startsWith('ad boost')) {
+    if (lowerTitle.startsWith('ad boost') || t?.isAdBoost === true) {
       if (status === 'completed') boostRevenue += numeric;
       continue;
     }
     if (status === 'refunded') {
-      refundedTotal += numeric;
+      // Avoid triple-counting refunds when commission ledger or companion Refund Issued log already recorded the booking
+      if (lowerTitle.startsWith('refund issued:') && t?.bookingId && refundedBookingIds.has(t.bookingId)) {
+        continue;
+      }
+      if (!t?.bookingId || !refundedBookingIds.has(t.bookingId)) {
+        if (t?.bookingId) refundedBookingIds.add(t.bookingId);
+        refundedTotal += numeric;
+      }
       continue;
     }
     if (status === 'completed' && !recordedBookingIds.has(t?.bookingId)) {
-      const fee =
-        Number.parseFloat(t?.platformFee ?? '') ||
-        Number((numeric * 0.1).toFixed(2));
+      const hasExplicitFee =
+        t?.platformFee !== undefined && t?.platformFee !== null && t?.platformFee !== '';
+      const isZeroFee = t?.isTip === true || Number(t?.commissionRate) === 0;
+      const fee = hasExplicitFee
+        ? (Number.parseFloat(t.platformFee) || 0)
+        : (isZeroFee ? 0 : Number((numeric * 0.1).toFixed(2)));
       commissionEarned += fee;
-      grossBookingVolume += numeric;
+      if (!isZeroFee) grossBookingVolume += numeric;
     }
   }
 

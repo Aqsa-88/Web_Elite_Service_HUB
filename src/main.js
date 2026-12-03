@@ -42,7 +42,7 @@ const state = {
   authError: '',
   authSuccess: '',
   authBusy: false,
-  dataLimit: 250,
+  dataLimit: 500,
   theme: (typeof localStorage !== 'undefined' && localStorage.getItem('admin_theme')) || 'light',
   lang: (typeof localStorage !== 'undefined' && localStorage.getItem('admin_lang')) || 'en',
   tab: 'overview', // overview | wallet | payouts | categories | promos | services | users | bookings | transactions | feedbacks | complaints | chats
@@ -226,14 +226,14 @@ function subscribeAll() {
       .map((d) => ({ id: d.id, ...d.data() }))
       .sort((a, b) => String(b.created_at || '').localeCompare(String(a.created_at || '')));
     render();
-  });
+  }, onSyncError('Feedbacks'));
 
   const u6 = onSnapshot(query(collection(db, 'complaints'), limit(maxDocs)), (snap) => {
     state.complaints = snap.docs
       .map((d) => ({ id: d.id, ...d.data() }))
       .sort((a, b) => (b.created_at?.seconds || 0) - (a.created_at?.seconds || 0));
     render();
-  });
+  }, onSyncError('Complaints'));
 
   const qChats = query(
     collection(db, 'chats'),
@@ -248,14 +248,14 @@ function subscribeAll() {
           (b.lastMessageTime?.seconds || 0) - (a.lastMessageTime?.seconds || 0)
       );
     render();
-  });
+  }, onSyncError('Chats'));
 
   const u8 = onSnapshot(query(collection(db, 'admin_commissions'), limit(maxDocs)), (snap) => {
     state.commissions = snap.docs
       .map((d) => ({ id: d.id, ...d.data() }))
       .sort((a, b) => (b.createdAt?.seconds || 0) - (a.createdAt?.seconds || 0));
     render();
-  });
+  }, onSyncError('Commissions'));
 
   const u9 = onSnapshot(doc(db, 'platform_wallet', 'default'), async (snap) => {
     if (!snap.exists()) {
@@ -416,6 +416,9 @@ async function markBookingTransactionsAndCommissionRefunded(bookingId) {
   await updateDoc(doc(db, 'admin_commissions', bookingId), {
     status: 'Refunded',
   }).catch(() => { });
+  await updateDoc(doc(db, 'admin_commissions', `${bookingId}_extra`), {
+    status: 'Refunded',
+  }).catch(() => { });
 }
 
 async function updateBookingStatus(bookingId, status) {
@@ -506,17 +509,24 @@ async function resolveComplaint(complaintId, status, responseText, issueRefund =
       await releaseBookingSlotIfAny(b);
       await markBookingTransactionsAndCommissionRefunded(c.booking_id);
       if (b?.userId || c.customer_id) {
-        await addDoc(collection(db, 'transactions'), {
-          userId: b?.userId || c.customer_id,
-          providerId: b?.providerId || c.provider_id || '',
-          bookingId: c.booking_id,
-          title: `Refund Issued: ${b?.title || c.service_title || 'Booking'}`,
-          amount: String(b?.price || '0'),
-          providerEarning: 0,
-          paymentMethod: 'Admin Refund',
-          status: 'Refunded',
-          timestamp: serverTimestamp(),
-        });
+        const qExisting = query(collection(db, 'transactions'), where('bookingId', '==', c.booking_id));
+        const txSnap = await getDocs(qExisting);
+        const alreadyLogged = txSnap.docs.some((d) =>
+          String(d.data()?.title || '').toLowerCase().startsWith('refund issued:')
+        );
+        if (!alreadyLogged) {
+          await addDoc(collection(db, 'transactions'), {
+            userId: b?.userId || c.customer_id,
+            providerId: b?.providerId || c.provider_id || '',
+            bookingId: c.booking_id,
+            title: `Refund Issued: ${b?.title || c.service_title || 'Booking'}`,
+            amount: String(b?.price || c?.refund_amount || '0'),
+            providerEarning: 0,
+            paymentMethod: 'Admin Refund',
+            status: 'Refunded',
+            timestamp: serverTimestamp(),
+          });
+        }
       }
       refundRecorded = true;
     }
@@ -547,10 +557,19 @@ async function resolveComplaint(complaintId, status, responseText, issueRefund =
 async function processPayout(payoutId, nextStatus, payoutRef = '', adminNote = '') {
   try {
     const p = state.payouts.find((x) => x.id === payoutId);
+    if (['paid', 'rejected'].includes(String(p?.status || '').toLowerCase())) {
+      showToast('This payout request has already been finalized.', 'error');
+      return;
+    }
+    const cleanRef = String(payoutRef || '').trim();
+    if (nextStatus === 'Paid' && !cleanRef) {
+      showToast('Enter a valid Transfer Reference ID before marking Paid.', 'error');
+      return;
+    }
     await updateDoc(doc(db, 'payout_requests', payoutId), {
       status: nextStatus,
-      payoutRef: payoutRef || null,
-      adminNote: adminNote || null,
+      payoutRef: cleanRef || null,
+      adminNote: String(adminNote || '').trim() || null,
       updatedAt: serverTimestamp(),
     });
     if (p?.providerId) {
@@ -2135,6 +2154,7 @@ function renderModalsAndToasts() {
   } else if (state.selectedPayoutId) {
     const p = state.payouts.find((x) => x.id === state.selectedPayoutId);
     if (p) {
+      const isFinalized = ['paid', 'rejected'].includes(String(p.status || '').toLowerCase());
       modalHtml = `
         <div class="modal-backdrop" id="modal-backdrop">
           <div class="modal-card" style="max-width:450px;">
@@ -2147,17 +2167,19 @@ function renderModalsAndToasts() {
             <p style="font-size:12.5px;margin-bottom:4px;"><strong>Method:</strong> ${esc(p.method || '-')}</p>
             <p style="font-size:12.5px;margin-bottom:12px;"><strong>Account:</strong> ${esc(p.accountTitle || '')} (${esc(p.accountNumber || '')})</p>
             <div class="field">
-              <label>Transfer Reference ID (for Paid)</label>
-              <input class="input" id="payout-ref-input" value="${esc(p.payoutRef || '')}" placeholder="e.g. JC-994421 or Bank TXN ID" />
+              <label>Transfer Reference ID (required for Paid)</label>
+              <input class="input" id="payout-ref-input" ${isFinalized ? 'disabled' : ''} value="${esc(p.payoutRef || '')}" placeholder="e.g. JC-994421 or Bank TXN ID" />
             </div>
             <div class="field">
               <label>Admin Note / Rejection Reason (optional)</label>
-              <input class="input" id="payout-note-input" value="${esc(p.adminNote || '')}" placeholder="Reason if rejecting..." />
+              <input class="input" id="payout-note-input" ${isFinalized ? 'disabled' : ''} value="${esc(p.adminNote || '')}" placeholder="Reason if rejecting..." />
             </div>
             <div class="actions-row" style="justify-content:flex-end;margin-top:14px;">
               <button class="btn btn-outline btn-sm" id="close-modal-2">Cancel</button>
-              <button class="btn btn-danger btn-sm" id="confirm-reject-payout-btn">Reject</button>
-              <button class="btn btn-success btn-sm" id="confirm-pay-payout-btn">Mark Paid</button>
+              ${isFinalized
+                ? `<span class="badge badge-neutral">Finalized (${esc(p.status)})</span>`
+                : `<button class="btn btn-danger btn-sm" id="confirm-reject-payout-btn">Reject</button>
+                   <button class="btn btn-success btn-sm" id="confirm-pay-payout-btn">Mark Paid</button>`}
             </div>
           </div>
         </div>
@@ -2448,7 +2470,7 @@ function renderDashboard() {
   document.querySelectorAll('[data-toggle-active]').forEach((el) => {
     el.onclick = () => {
       const next = el.dataset.currentActive !== '1';
-      updateServiceStatus(el.dataset.toggleActive, el.dataset.currentStatus, next);
+      updateServiceStatus(el.dataset.toggleActive, next ? 'Approved' : 'Inactive', next);
     };
   });
 
@@ -2790,12 +2812,42 @@ function animateKpiCounters() {
   });
 }
 
+let _lastRenderContext = '';
 function render() {
+  const ctxKey = `${Boolean(state.user && state.profile)}|${state.tab}|${state.activeChatId || ''}|${state.selectedPayoutId || ''}|${state.selectedComplaintId || ''}|${state.confirmRejectId || ''}`;
+  const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
+  const activeId = activeEl && activeEl.id && root.contains(activeEl) ? activeEl.id : '';
+  const isTextInput = Boolean(
+    activeEl &&
+    (activeEl.tagName === 'TEXTAREA' ||
+      (activeEl.tagName === 'INPUT' &&
+        !['checkbox', 'radio', 'button', 'submit', 'file'].includes(String(activeEl.type || 'text').toLowerCase())))
+  );
+  const savedVal = isTextInput ? activeEl.value : null;
+  const savedSelStart = isTextInput ? activeEl.selectionStart : null;
+  const savedSelEnd = isTextInput ? activeEl.selectionEnd : null;
+
   if (!state.user || !state.profile) {
     renderAuth();
   } else {
     renderDashboard();
   }
+
+  if (activeId && ctxKey === _lastRenderContext) {
+    const nextEl = document.getElementById(activeId);
+    if (nextEl) {
+      if (savedVal !== null && nextEl.value !== savedVal) {
+        nextEl.value = savedVal;
+      }
+      try {
+        nextEl.focus({ preventScroll: true });
+        if (savedSelStart !== null && typeof nextEl.setSelectionRange === 'function') {
+          nextEl.setSelectionRange(savedSelStart, savedSelEnd ?? savedSelStart);
+        }
+      } catch (_) { }
+    }
+  }
+  _lastRenderContext = ctxKey;
 }
 
 onAuthStateChanged(auth, async (user) => {
