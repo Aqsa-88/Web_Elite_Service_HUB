@@ -272,41 +272,42 @@ function subscribeAll() {
       state.wallet = snap.data();
     }
     render();
-  });
+  }, onSyncError('Platform Wallet'));
 
   const u10 = onSnapshot(query(collection(db, 'payout_requests'), limit(maxDocs)), (snap) => {
     state.payouts = snap.docs
       .map((d) => ({ id: d.id, ...d.data() }))
       .sort((a, b) => (b.createdAt?.seconds || 0) - (a.createdAt?.seconds || 0));
     render();
-  });
+  }, onSyncError('Payouts'));
 
   const u11 = onSnapshot(query(collection(db, 'categories'), limit(100)), (snap) => {
     state.categories = snap.docs
       .map((d) => ({ id: d.id, ...d.data() }))
       .sort((a, b) => String(a.name || '').localeCompare(String(b.name || '')));
     render();
-  });
+  }, onSyncError('Categories'));
 
   const u12 = onSnapshot(query(collection(db, 'promo_codes'), limit(100)), (snap) => {
     state.promos = snap.docs
       .map((d) => ({ id: d.id, ...d.data() }))
       .sort((a, b) => String(a.code || a.id).localeCompare(String(b.code || b.id)));
     render();
-  });
+  }, onSyncError('Promo Codes'));
 
   const u13 = onSnapshot(doc(db, 'app_config', 'mobile'), (snap) => {
     if (snap.exists()) {
       state.mobileConfig = { ...state.mobileConfig, ...snap.data() };
       render();
     }
-  });
+  }, onSyncError('Mobile Config'));
 
   state.unsubscribers.push(u1, u2, u3, u4, u5, u6, u7, u8, u9, u10, u11, u12, u13);
 }
 
 function openChat(chatId) {
   state.activeChatId = chatId;
+  state.messages = [];
   if (state.chatMsgUnsub) {
     state.chatMsgUnsub();
     state.chatMsgUnsub = null;
@@ -319,11 +320,18 @@ function openChat(chatId) {
 
   const qMsgs = query(
     collection(db, 'chats', chatId, 'messages'),
-    orderBy('timestamp', 'asc'),
+    orderBy('timestamp', 'desc'),
     limit(300)
   );
   state.chatMsgUnsub = onSnapshot(qMsgs, (snap) => {
-    state.messages = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+    const docsNewestFirst = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+    state.messages = docsNewestFirst.reverse();
+    for (const d of snap.docs) {
+      const m = d.data() || {};
+      if (m.senderId && m.senderId !== state.user.uid && m.isRead !== true) {
+        updateDoc(doc(db, 'chats', chatId, 'messages', d.id), { isRead: true }).catch(() => { });
+      }
+    }
     render();
     const box = document.getElementById('chat-messages');
     if (box) box.scrollTop = box.scrollHeight;
@@ -379,6 +387,7 @@ async function updateServiceStatus(serviceId, approvedStatus, isActive, rejectio
       );
     }
     state.confirmRejectId = null;
+    if (state.selectedServiceId === serviceId) state.selectedServiceId = null;
     showToast(`Service ${approvedStatus.toLowerCase()} (${isActive ? 'Live' : 'Hidden'}).`);
   } catch (err) {
     showToast(err.message || 'Failed to update service status.', 'error');
@@ -403,12 +412,18 @@ async function releaseBookingSlotIfAny(booking) {
 }
 
 async function markBookingTransactionsAndCommissionRefunded(bookingId) {
-  if (!bookingId) return;
+  if (!bookingId) return 0;
+  let paidNonTipTotal = 0;
   try {
     const qTx = query(collection(db, 'transactions'), where('bookingId', '==', bookingId));
     const snap = await getDocs(qTx);
     for (const d of snap.docs) {
-      if (String(d.data()?.status || '').toLowerCase() === 'completed') {
+      const td = d.data() || {};
+      const titleLower = String(td.title || '').toLowerCase();
+      const isTip = td.isTip === true || Number(td.commissionRate) === 0 || titleLower.includes('tip');
+      if (isTip) continue;
+      if (String(td.status || '').toLowerCase() === 'completed') {
+        paidNonTipTotal += extractNumericPrice(td.amount);
         await updateDoc(doc(db, 'transactions', d.id), { status: 'Refunded' });
       }
     }
@@ -419,19 +434,34 @@ async function markBookingTransactionsAndCommissionRefunded(bookingId) {
   await updateDoc(doc(db, 'admin_commissions', `${bookingId}_extra`), {
     status: 'Refunded',
   }).catch(() => { });
+  return paidNonTipTotal;
 }
 
 async function updateBookingStatus(bookingId, status) {
   try {
     const b = state.bookings.find((x) => x.id === bookingId);
+    if (status === 'Refunded') {
+      const pLower = String(b?.paymentStatus || '').trim().toLowerCase();
+      const bLower = String(b?.bookingStatus || '').trim().toLowerCase();
+      const isCashPending = pLower.includes('cash');
+      const eligible =
+        pLower === 'paid' ||
+        pLower.includes('refund') ||
+        (!isCashPending && (bLower === 'active' || bLower === 'completed'));
+      if (!eligible) {
+        showToast('Cannot refund an unpaid or pending-cash booking. Cancel it instead.', 'error');
+        return;
+      }
+    }
     await updateDoc(doc(db, 'bookings', bookingId), {
       bookingStatus: status,
+      ...(status === 'Refunded' ? { paymentStatus: 'Refunded' } : {}),
     });
     if (status === 'Cancelled' || status === 'Refunded') {
       await releaseBookingSlotIfAny(b);
     }
     if (status === 'Refunded') {
-      await markBookingTransactionsAndCommissionRefunded(bookingId);
+      const refundedAmt = await markBookingTransactionsAndCommissionRefunded(bookingId);
       if (b?.userId) {
         const qExisting = query(collection(db, 'transactions'), where('bookingId', '==', bookingId));
         const txSnap = await getDocs(qExisting);
@@ -439,12 +469,17 @@ async function updateBookingStatus(bookingId, status) {
           String(d.data()?.title || '').toLowerCase().startsWith('refund issued:')
         );
         if (!alreadyLogged) {
+          const fallbackAmt = extractNumericPrice(b.price);
+          const finalRefundAmt = refundedAmt > 0 ? refundedAmt : fallbackAmt;
           await addDoc(collection(db, 'transactions'), {
             userId: b.userId,
             providerId: b.providerId || '',
             bookingId,
             title: `Refund Issued: ${b.title || 'Booking'}`,
-            amount: String(b.price || '0'),
+            amount: String(Math.round(finalRefundAmt)),
+            grossAmount: finalRefundAmt,
+            platformFee: 0,
+            commissionRate: 0,
             providerEarning: 0,
             paymentMethod: 'Admin Refund',
             status: 'Refunded',
@@ -505,9 +540,10 @@ async function resolveComplaint(complaintId, status, responseText, issueRefund =
       const b = state.bookings.find((x) => x.id === c.booking_id);
       await updateDoc(doc(db, 'bookings', c.booking_id), {
         bookingStatus: 'Refunded',
+        paymentStatus: 'Refunded',
       });
       await releaseBookingSlotIfAny(b);
-      await markBookingTransactionsAndCommissionRefunded(c.booking_id);
+      const refundedAmt = await markBookingTransactionsAndCommissionRefunded(c.booking_id);
       if (b?.userId || c.customer_id) {
         const qExisting = query(collection(db, 'transactions'), where('bookingId', '==', c.booking_id));
         const txSnap = await getDocs(qExisting);
@@ -515,12 +551,17 @@ async function resolveComplaint(complaintId, status, responseText, issueRefund =
           String(d.data()?.title || '').toLowerCase().startsWith('refund issued:')
         );
         if (!alreadyLogged) {
+          const fallbackAmt = extractNumericPrice(b?.price || c?.refund_amount || 0);
+          const finalRefundAmt = refundedAmt > 0 ? refundedAmt : fallbackAmt;
           await addDoc(collection(db, 'transactions'), {
             userId: b?.userId || c.customer_id,
             providerId: b?.providerId || c.provider_id || '',
             bookingId: c.booking_id,
             title: `Refund Issued: ${b?.title || c.service_title || 'Booking'}`,
-            amount: String(b?.price || c?.refund_amount || '0'),
+            amount: String(Math.round(finalRefundAmt)),
+            grossAmount: finalRefundAmt,
+            platformFee: 0,
+            commissionRate: 0,
             providerEarning: 0,
             paymentMethod: 'Admin Refund',
             status: 'Refunded',
@@ -798,35 +839,41 @@ function downloadCsv(filename, headers, rows) {
 
 async function sendChatMessage(text) {
   const chat = state.chats.find((c) => c.id === state.activeChatId);
-  if (!chat || !text.trim()) return;
+  if (!chat || !text.trim()) return false;
   const receiverId = (chat.users || []).find((u) => u !== state.user.uid) || '';
 
-  await addDoc(collection(db, 'chats', chat.id, 'messages'), {
-    senderId: state.user.uid,
-    text: text.trim(),
-    messageType: 'text',
-    timestamp: serverTimestamp(),
-    isRead: false,
-  });
+  try {
+    await addDoc(collection(db, 'chats', chat.id, 'messages'), {
+      senderId: state.user.uid,
+      text: text.trim(),
+      messageType: 'text',
+      timestamp: serverTimestamp(),
+      isRead: false,
+    });
 
-  const updates = {
-    lastMessage: text.trim(),
-    lastMessageTime: serverTimestamp(),
-    lastSenderId: state.user.uid,
-  };
-  if (receiverId) {
-    updates[`unreadCount.${receiverId}`] = increment(1);
-  }
-  await setDoc(doc(db, 'chats', chat.id), updates, { merge: true });
+    const updates = {
+      lastMessage: text.trim(),
+      lastMessageTime: serverTimestamp(),
+      lastSenderId: state.user.uid,
+    };
+    if (receiverId) {
+      updates[`unreadCount.${receiverId}`] = increment(1);
+    }
+    await setDoc(doc(db, 'chats', chat.id), updates, { merge: true });
 
-  if (receiverId) {
-    await sendAdminNotification(
-      receiverId,
-      'New Message from Admin',
-      text.trim(),
-      'chat',
-      { chatRoomId: chat.id, senderId: state.user.uid }
-    );
+    if (receiverId) {
+      await sendAdminNotification(
+        receiverId,
+        'New Message from Admin',
+        text.trim(),
+        'chat',
+        { chatRoomId: chat.id, senderId: state.user.uid }
+      );
+    }
+    return true;
+  } catch (err) {
+    showToast(err.message || 'Failed to send chat message.', 'error');
+    return false;
   }
 }
 
@@ -1141,7 +1188,7 @@ function renderServicesTab() {
     <div class="panel">
       <div class="toolbar">
         <div class="tabs">
-          ${['all', 'Pending', 'Approved', 'Rejected']
+          ${['all', 'Pending', 'Approved', 'Inactive', 'Rejected']
       .map(
         (f) =>
           `<button class="tab-btn ${state.serviceFilter === f ? 'active' : ''}" data-service-filter="${f}">${f === 'all' ? 'All' : f}</button>`
@@ -1233,8 +1280,12 @@ function renderUsersTab() {
                   <select class="input" style="width:150px;padding:6px 8px;" data-user-role="${esc(u.id)}" ${u.id === state.user.uid ? 'disabled' : ''}>
                     ${['Customer', 'ServiceProvider', 'Admin']
             .map(
-              (r) =>
-                `<option value="${r}" ${String(u.role || '').toLowerCase() === r.toLowerCase() || (r === 'ServiceProvider' && String(u.role || '').toLowerCase() === 'service provider') ? 'selected' : ''}>${r}</option>`
+              (r) => {
+                const rl = String(u.role || '').trim().toLowerCase();
+                const isProviderRole = ['serviceprovider', 'service provider', 'service_provider', 'provider'].includes(rl);
+                const isSelected = rl === r.toLowerCase() || (r === 'ServiceProvider' && isProviderRole);
+                return `<option value="${r}" ${isSelected ? 'selected' : ''}>${r}</option>`;
+              }
             )
             .join('')}
                   </select>
@@ -1389,14 +1440,17 @@ function renderTransactionsTab() {
           <tbody>
             ${filtered
       .map((t) => {
-        const isBoost = String(t.title || '').toLowerCase().startsWith('ad boost');
+        const titleLower = String(t.title || '').toLowerCase();
+        const isBoost = titleLower.startsWith('ad boost');
+        const isTip = !isBoost && (t.isTip === true || Number(t.commissionRate) === 0 || titleLower.includes('tip'));
+        const isRefund = String(t.status || '').trim().toLowerCase() === 'refunded';
         const gross = Number(t.grossAmount ?? extractNumericPrice(t.amount));
         const fee = isBoost
           ? gross
-          : Number(t.platformFee ?? (gross * 0.1).toFixed(2));
+          : ((isTip || isRefund) ? 0 : Number(t.platformFee ?? (gross * 0.1).toFixed(2)));
         const net = isBoost
           ? 0
-          : Number(t.providerEarning ?? (gross - fee).toFixed(2));
+          : (isTip ? gross : (isRefund ? 0 : Number(t.providerEarning ?? (gross - fee).toFixed(2))));
         return `
               <tr>
                 <td style="font-weight:600;">
@@ -2350,7 +2404,17 @@ function renderDashboard() {
     ${renderModalsAndToasts()}
   `;
 
-  document.getElementById('logout-btn').onclick = () => signOut(auth);
+  document.getElementById('logout-btn').onclick = async () => {
+    const uid = state.user?.uid;
+    if (uid) {
+      await setDoc(
+        doc(db, 'public_profiles', uid),
+        { isOnline: false, lastSeen: serverTimestamp() },
+        { merge: true }
+      ).catch(() => { });
+    }
+    await signOut(auth);
+  };
 
   const loadMoreAdminBtn = document.getElementById('load-more-admin-data');
   if (loadMoreAdminBtn) {
@@ -2388,6 +2452,7 @@ function renderDashboard() {
   document.querySelectorAll('[data-goto-tab]').forEach((el) => {
     el.onclick = () => {
       state.tab = el.dataset.gotoTab;
+      state.search = '';
       render();
     };
   });
@@ -2696,10 +2761,17 @@ function renderDashboard() {
         'transactions.csv',
         ['ID', 'Title', 'User', 'Gross Amount', 'Admin 10% Fee', 'Provider 90% Share', 'Status', 'Date'],
         state.transactions.map((t) => {
-          const isBoost = String(t.title || '').toLowerCase().startsWith('ad boost');
+          const titleLower = String(t.title || '').toLowerCase();
+          const isBoost = titleLower.startsWith('ad boost');
+          const isTip = !isBoost && (t.isTip === true || Number(t.commissionRate) === 0 || titleLower.includes('tip'));
+          const isRefund = String(t.status || '').trim().toLowerCase() === 'refunded';
           const gross = Number(t.grossAmount ?? extractNumericPrice(t.amount));
-          const fee = isBoost ? gross : Number(t.platformFee ?? (gross * 0.1).toFixed(2));
-          const net = isBoost ? 0 : Number(t.providerEarning ?? (gross - fee).toFixed(2));
+          const fee = isBoost
+            ? gross
+            : ((isTip || isRefund) ? 0 : Number(t.platformFee ?? (gross * 0.1).toFixed(2)));
+          const net = isBoost
+            ? 0
+            : (isTip ? gross : (isRefund ? 0 : Number(t.providerEarning ?? (gross - fee).toFixed(2))));
           return [
             t.id,
             t.title || '',
@@ -2778,9 +2850,17 @@ function renderDashboard() {
     chatForm.onsubmit = async (e) => {
       e.preventDefault();
       const input = document.getElementById('chat-input');
+      const submitBtn = chatForm.querySelector('button[type="submit"]');
+      if (!input || (submitBtn && submitBtn.disabled)) return;
       const txt = input.value;
-      input.value = '';
-      await sendChatMessage(txt);
+      if (!txt.trim()) return;
+      if (submitBtn) submitBtn.disabled = true;
+      try {
+        const sent = await sendChatMessage(txt);
+        if (sent) input.value = '';
+      } finally {
+        if (submitBtn) submitBtn.disabled = false;
+      }
     };
   }
 
@@ -2823,9 +2903,18 @@ function render() {
       (activeEl.tagName === 'INPUT' &&
         !['checkbox', 'radio', 'button', 'submit', 'file'].includes(String(activeEl.type || 'text').toLowerCase())))
   );
-  const savedVal = isTextInput ? activeEl.value : null;
   const savedSelStart = isTextInput ? activeEl.selectionStart : null;
   const savedSelEnd = isTextInput ? activeEl.selectionEnd : null;
+  const savedFields = {};
+  if (typeof root?.querySelectorAll === 'function') {
+    root.querySelectorAll('input[id], textarea[id], select[id]').forEach((el) => {
+      const t = String(el.type || 'text').toLowerCase();
+      if (t === 'file' || t === 'button' || t === 'submit') return;
+      savedFields[el.id] = (t === 'checkbox' || t === 'radio')
+        ? { checked: el.checked }
+        : { value: el.value };
+    });
+  }
 
   if (!state.user || !state.profile) {
     renderAuth();
@@ -2833,18 +2922,26 @@ function render() {
     renderDashboard();
   }
 
-  if (activeId && ctxKey === _lastRenderContext) {
-    const nextEl = document.getElementById(activeId);
-    if (nextEl) {
-      if (savedVal !== null && nextEl.value !== savedVal) {
-        nextEl.value = savedVal;
+  if (ctxKey === _lastRenderContext) {
+    Object.entries(savedFields).forEach(([id, snapVal]) => {
+      const nextEl = document.getElementById(id);
+      if (!nextEl) return;
+      if ('checked' in snapVal) {
+        nextEl.checked = snapVal.checked;
+      } else if (nextEl.value !== snapVal.value) {
+        nextEl.value = snapVal.value;
       }
-      try {
-        nextEl.focus({ preventScroll: true });
-        if (savedSelStart !== null && typeof nextEl.setSelectionRange === 'function') {
-          nextEl.setSelectionRange(savedSelStart, savedSelEnd ?? savedSelStart);
-        }
-      } catch (_) { }
+    });
+    if (activeId) {
+      const nextEl = document.getElementById(activeId);
+      if (nextEl) {
+        try {
+          nextEl.focus({ preventScroll: true });
+          if (savedSelStart !== null && typeof nextEl.setSelectionRange === 'function') {
+            nextEl.setSelectionRange(savedSelStart, savedSelEnd ?? savedSelStart);
+          }
+        } catch (_) { }
+      }
     }
   }
   _lastRenderContext = ctxKey;
